@@ -434,17 +434,47 @@
     const sapRows = buildSapInsumosRows();
     const { posRows, byPosUa } = buildPosAgg();
     if (!sapRows.length && !insumosUniRows.length) { toastMsg('Sem dados de insumos', 'error'); return; }
+    const sapSrch = ($('insumosSapSrch')?.value || '').toLowerCase().trim();
+    const uniSrch = ($('insumosUniSrch')?.value || '').toLowerCase().trim();
+    const posSrch = ($('insumosPosSrch')?.value || '').toLowerCase().trim();
+    let sapList = sapRows;
+    if (sapSrch) sapList = sapList.filter(r =>
+      String(r.ean).toLowerCase().includes(sapSrch) ||
+      String(r.material).toLowerCase().includes(sapSrch) ||
+      String(r.desc).toLowerCase().includes(sapSrch) ||
+      String(r.cat).toLowerCase().includes(sapSrch)
+    );
+    let uniList = insumosUniRows;
+    if (uniSrch) uniList = uniList.filter(r =>
+      String(r.ua).toLowerCase().includes(uniSrch) ||
+      String(r.desc).toLowerCase().includes(uniSrch) ||
+      String(r.endereco).toLowerCase().includes(uniSrch) ||
+      String(r.cliente).toLowerCase().includes(uniSrch)
+    );
+    let posList = posRows;
+    let posUaList = byPosUa;
+    if (posSrch) {
+      posList = posList.filter(r =>
+        String(r.endereco).toLowerCase().includes(posSrch) ||
+        String(r.descSample).toLowerCase().includes(posSrch)
+      );
+      posUaList = posUaList.filter(r =>
+        String(r.endereco).toLowerCase().includes(posSrch) ||
+        String(r.ua).toLowerCase().includes(posSrch) ||
+        String(r.desc).toLowerCase().includes(posSrch)
+      );
+    }
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sapRows.map(r => ({
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sapList.map(r => ({
       Categoria: r.cat, Subcategoria: r.subcat, Cod_SAP: r.material, EAN: r.ean, Descricao: r.desc, Qt_SAP: r.qt, Depositos: r.deps
     }))), 'SAP Insumos');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(insumosUniRows.map(r => ({
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(uniList.map(r => ({
       CD: r.cd, Cliente: r.cliente, Descricao: r.desc, UA: r.ua, Endereco: r.endereco, Qtde: r.qt, Dt_Entrada: r.dt
     }))), 'Unilog Extract');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(posRows.map(r => ({
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(posList.map(r => ({
       Endereco: r.endereco, UAs: r.skus, Qtde: r.qt, Materiais: r.descSample
     }))), 'Posicoes');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(byPosUa.map(r => ({
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(posUaList.map(r => ({
       Endereco: r.endereco, UA: r.ua, Descricao: r.desc, Qtde: r.qt
     }))), 'Qtd por Pos x UA');
     XLSX.writeFile(wb, 'insumos_' + new Date().toISOString().slice(0, 10) + '.xlsx');

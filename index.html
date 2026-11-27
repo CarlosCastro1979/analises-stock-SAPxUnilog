@@ -563,7 +563,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.117 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.118 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2042,7 +2042,8 @@ select.cad-inp{cursor:pointer;}
     <div id="fte-tab-carregamento">
       <p style="font-size:12px;color:var(--muted);margin:0 0 14px;">Carrega só estes 2: <strong>relatórios quinzenais</strong> (B2B + B2C) e <strong>SAP NF / ZFACT</strong>. A Análise CT-e monta-se a partir dos quinzenais B2B. Um único <strong>Processar e Guardar</strong> processa tudo e persiste na cloud. Ao abrir a página, só aparecem os nomes guardados — usa <strong>Carregar último guardado</strong> (ou abre uma aba de análise) para restaurar os dados sem travar o menu.</p>
       <div class="data-warn" style="display:block;margin:0 0 14px;">
-        <strong>Atualização v1.8.117 — Limpeza de Depósito:</strong> novo separador em Conciliação. Carrega um extract de stock SAP e o documento de inventário sai logo, com <strong>físico = 0</strong> e <strong>contabilístico = stock SAP</strong>. Várias empresas ou depósitos no mesmo ficheiro saem em Excels separados.
+        <strong>Atualização v1.8.118 — Excel segue os filtros:</strong> em Por EAN (e nas outras listas com filtro), o Excel exporta só as linhas que estão na grelha — categoria, pesquisa, estado e «só diferenças».
+        <br><strong>Atualização v1.8.117 — Limpeza de Depósito:</strong> novo separador em Conciliação. Carrega um extract de stock SAP e o documento de inventário sai logo, com <strong>físico = 0</strong> e <strong>contabilístico = stock SAP</strong>. Várias empresas ou depósitos no mesmo ficheiro saem em Excels separados.
         <br><strong>Atualização v1.8.116 — Quinzena pelas datas dos documentos + Set/2026 corrigido:</strong> o período de cada quinzenal / export Unilog deixa de vir do nome do ficheiro ou do rodapé (mudam a cada envio — «Set_26», «Excluídos … 1ª Quinzena» já deram erro) e passa a vir das <strong>datas das linhas</strong>: B2B pela <strong>Dt CTE</strong> (a «Quinzena CTE» da Unilog; Dt NF só se faltar), B2C pela <strong>Data de emissão CT-e</strong> (senão Data da coleta). Dias 1–15 = 1ªQ, 16–fim = 2ªQ; o ficheiro fica na quinzena com mais linhas e mantém sempre o seu total (Resumo com impostos / 11,25%). Um ficheiro com o mês inteiro (metade menor ≥ 35% das linhas) é dividido por data em 1ªQ + 2ªQ. CT-e com data noutra quinzena ficam no ficheiro e aparecem como <strong>«CT-e fora da quinzena»</strong> (KPI, filtro, badge, folha Excel): DFB tem 68 — 65 do 1ªQ Fev/2026 com Dt CTE 18–21 Fev e 3 do 1ªQ Mar/2026 de 16 Mar — são exactamente os 68 «CT-e em 2 quinzenas» (faturados no 1ªQ e outra vez no 2ªQ). Nome / rodapé ficam como verificação: se discordarem das datas, ganham as datas e aparece o aviso («Nome diz 1ªQ Set/2026, datas indicam 2ªQ Set/2026 — usado 2ªQ»). Um reenvio com outro nome substitui o mesmo operador/canal/quinzena; o mesmo nome só substitui dentro da mesma quinzena. Os 43 ficheiros DFB e 8 QB guardados foram revistos pelas datas (backup antes): nenhum mudou de quinzena. <strong>LOGISTICA EXTERNA DELTA Set_26 rev01</strong> reprocessado com o ficheiro corrigido: saem 11 CT-e de carretas MWM - ELITE EXPRESS que não eram da DELTA (NF 4537–4554, R$ 114.570,51 c/ imp.); 2ªQ Set/2026 B2B = R$ 45.900,53 (era R$ 160.471,04), Set/2026 B2B = R$ 122.504,43 (era R$ 237.074,95). A linha «Total» desse ficheiro ainda diz R$ 142.418,05 — a app usa a soma das linhas e avisa.
         <br><strong>v1.8.115 — QB em Cobranças UNILOG + Total Brasil:</strong> a <strong>Avaliação Armazém</strong> e o <strong>Total Custo Unilog</strong> funcionam agora para a <strong>QB</strong> como para a DFB (deixa de aparecer «disponível apenas para DFB»): lançamento mensal, adicionais, impostos, Visão mensal, Validação NF com o <strong>mapa ZFACT da QB</strong>. Os dados de cada empresa ficam na sua própria linha da cloud — guardar na QB nunca toca na DFB; um autosave pendente ao mudar de empresa é gravado na empresa onde foi escrito, e nada é gravado antes de os dados dessa empresa estarem lidos da cloud (evita apagar meses). Nova <strong>taxa contratual sobre NF expedida</strong> por empresa (padrão 5,5%). Novo separador <strong>Total Brasil</strong> (com DFB seleccionada): soma DFB + QB mês a mês, com detalhe por empresa, meses em falta assinalados e Excel — a QB é lida da cloud só para leitura.
         <br><strong>v1.8.114 — Q-BRASIL «Detalhamento Fatura» (Set/2026 2ªQ):</strong> o ficheiro «Detalhamento Fatura Q-BRASIL_2ªQZSET2026 rev01» não aparecia na 2ªQ: é o mesmo export Unilog do «LOGISTICA EXTERNA» (folha «Export», mesmas colunas sem as 3 «Revisado», linha Total, sem Resumo), mas o rodapé diz «Incluídos 2026 + setembro · <em>Excluídos</em> 2026 + setembro + 1ª Quinzena» — a app lia o «1ª Quinzena» dos Excluídos e guardava-o na <strong>1ªQ</strong>. Agora uma quinzena nos Excluídos = a outra quinzena; o nome aceita «2ªQZSET2026», «1QZ OUT2026», meses abreviados colados (JAN…DEZ, SET) e «Detalhamento Fatura» como tipo de relatório; uma cópia «(3)» / « - Cópia» / «revNN» substitui o mesmo relatório (não duplica); exports já guardados na quinzena errada são corrigidos ao abrir pelo próprio rodapé. QB Set/2026 B2B: 1ªQ R$ 1.320,61 + 2ªQ R$ 17.065,44 (7 NF, frete R$ 15.145,58 = linha Total do ficheiro, + impostos Unilog 11,25% porque não há Resumo) = <strong>R$ 18.386,05</strong>. DFB inalterada.
@@ -6623,6 +6624,42 @@ function reconTab(name,el){
 let showAllEan=false;
 function toggleShowAllEan(){showAllEan=!showAllEan;document.getElementById('showAllEanTg').classList.toggle('on',showAllEan);document.getElementById('tgEanLbl').textContent=showAllEan?'Mostrar tudo':'Só diferenças';renderEanView();}
 
+/** Same rows the Por EAN grid shows — category, search, estado and «só diferenças». */
+function getEanDisplayedRows(){
+  if(!sapData||!uniData)return null;
+  const precoMap=buildSapPrecoMap();
+  const byEan=buildEanAgg();
+  let allRows=Object.values(byEan).map(r=>{
+    const diff=r.difQt!==undefined?r.difQt:(r.qt_sap-r.qt_uni);
+    const semValor=isExcluidoDifStock(r.EAN_norm,null,r.desc);
+    const preco=semValor?0:(precoMap[r.EAN_norm]||0);
+    return{
+      ...r,
+      sapCode:getSapCode(r.EAN_norm),
+      diff,
+      preco,
+      semValor,
+      valorDifLiq:semValor?0:diff*preco,
+      estado:r.qt_sap===0&&r.qt_uni>0?'Só Unilog':r.qt_uni===0&&r.qt_sap>0?'Só SAP':r.qt_sap===r.qt_uni?'OK':'Divergência'
+    };
+  });
+  const selCats=msGet('eanCat');
+  if(selCats.size)allRows=allRows.filter(r=>selCats.has(r.cat));
+  const srch=(document.getElementById('eanSrch')?.value||'').toLowerCase().trim();
+  const estadoValsE=msGetVals('eanEstado');
+  let kpiRows=[...allRows];
+  if(srch)kpiRows=kpiRows.filter(r=>matchProdSrch(srch,r.EAN_norm,r.desc));
+  let rows=[...kpiRows];
+  if(!showAllEan&&!srch)rows=rows.filter(r=>r.diff!==0);
+  if(estadoValsE.has('diff'))rows=rows.filter(r=>r.diff!==0);
+  else if(estadoValsE.has('ok'))rows=rows.filter(r=>r.diff===0);
+  else if(estadoValsE.has('only_sap'))rows=rows.filter(r=>r.qt_uni===0&&r.qt_sap>0);
+  else if(estadoValsE.has('only_uni'))rows=rows.filter(r=>r.qt_sap===0&&r.qt_uni>0);
+  rows.forEach(r=>{r._depsDif=(r.depDiffs||[]).map(d=>d.dep).join(', ');});
+  const filtered=!!(selCats.size||srch||estadoValsE.size||!showAllEan);
+  return {rows,kpiRows,catRows:allRows,precoMap,srch,selCats,estadoValsE,filtered};
+}
+
 // ── RENDER EAN VIEW ──
 let _renderEanViewBusy=false;
 function renderEanView(){
@@ -6641,51 +6678,30 @@ function _renderEanView(){
   }
   empty.style.display='none';
 
-  const precoMap=buildSapPrecoMap();
-  const byEan=buildEanAgg();
-  let allRows=Object.values(byEan).map(r=>{
-    const diff=r.difQt!==undefined?r.difQt:(r.qt_sap-r.qt_uni);
-    const semValor=isExcluidoDifStock(r.EAN_norm,null,r.desc);
-    const preco=semValor?0:(precoMap[r.EAN_norm]||0);
-    return{
-      ...r,
-      sapCode:getSapCode(r.EAN_norm),
-      diff,
-      preco,
-      semValor,
-      valorDifLiq:semValor?0:diff*preco,
-      estado:r.qt_sap===0&&r.qt_uni>0?'Só Unilog':r.qt_uni===0&&r.qt_sap>0?'Só SAP':r.qt_sap===r.qt_uni?'OK':'Divergência'
-    };
-  });
-
-  const cats=[...new Set(allRows.map(r=>r.cat).filter(Boolean))].sort();
+  const catSource=Object.values(buildEanAgg());
+  const cats=[...new Set(catSource.map(r=>r.cat).filter(Boolean))].sort();
   msUpdate('eanCat',cats,'Categorias','renderEanView');
-  const selCats=msGet('eanCat');
+  const built=getEanDisplayedRows();
+  if(!built){
+    body.innerHTML='';
+    if(emptyMsg)emptyMsg.textContent='Carrega os ficheiros SAP e Unilog e clica Processar';
+    empty.style.display='block';
+    return;
+  }
+  const {precoMap,srch,selCats,estadoValsE,catRows}=built;
+  const kpiRows=built.kpiRows;
   const catFilter=selCats.size?selCats:null;
-  if(catFilter)allRows=allRows.filter(r=>catFilter.has(r.cat));
-
-  const srch=document.getElementById('eanSrch').value.toLowerCase().trim();
-  const estadoValsE=msGetVals('eanEstado');
-  let kpiRows=[...allRows];
-  if(srch)kpiRows=kpiRows.filter(r=>matchProdSrch(srch,r.EAN_norm,r.desc));
   const recon=calcEanViewKpis(kpiRows,precoMap);
   const temPreco=recon.temPreco;
 
-  let rows=[...kpiRows];
-  if(!showAllEan&&!srch)rows=rows.filter(r=>r.diff!==0);
-  if(estadoValsE.has('diff'))rows=rows.filter(r=>r.diff!==0);
-  else if(estadoValsE.has('ok'))rows=rows.filter(r=>r.diff===0);
-  else if(estadoValsE.has('only_sap'))rows=rows.filter(r=>r.qt_uni===0&&r.qt_sap>0);
-  else if(estadoValsE.has('only_uni'))rows=rows.filter(r=>r.qt_sap===0&&r.qt_uni>0);
-
-  rows.forEach(r=>{r._depsDif=(r.depDiffs||[]).map(d=>d.dep).join(', ');});
+  let rows=built.rows;
   if(sorts['ean'])applySort('ean',rows);
   else rows.sort((a,b)=>Math.abs(b.diff)-Math.abs(a.diff));
   updateSortHeaders('ean');
 
   const comDiff=rows.filter(r=>r.diff!==0).length;
   document.getElementById('eanKpis').innerHTML=`
-    <div class="kpi"><div class="kl">EANs</div><div class="kv">${fmtKvNum(rows.length)}</div><div class="ks">${srch?'com filtros':'na grelha'} · ${fmtKvNum(allRows.length)} total</div></div>
+    <div class="kpi"><div class="kl">EANs</div><div class="kv">${fmtKvNum(rows.length)}</div><div class="ks">${srch?'com filtros':'na grelha'} · ${fmtKvNum(catRows.length)} total</div></div>
     <div class="kpi"><div class="kl">Com divergência</div><div class="kv r">${fmtKvNum(comDiff)}</div><div class="ks">${rows.length?Math.round(comDiff/rows.length*100):0}%</div></div>
     <div class="kpi"><div class="kl">OK</div><div class="kv g">${fmtKvNum(rows.length-comDiff)}</div></div>
     ${kpiValorTotCards(recon.valorSap,recon.valorUni,temPreco)}
@@ -6741,27 +6757,26 @@ function _renderEanView(){
 }
 
 function exportEanXlsx(){
-  if(!Object.keys(reconData).length){toast('Sem dados','error');return;}
-  const byEan=buildEanAgg();
-  const precoMap2=buildSapPrecoMap();
-  const data=Object.values(byEan).map(r=>{
-    const diff=r.difQt!==undefined?r.difQt:(r.qt_sap-r.qt_uni);
-    const semValor=isExcluidoDifStock(r.EAN_norm,null,r.desc);
-    const preco=semValor?0:(precoMap2[r.EAN_norm]||0);
-    return{
-      Categoria:r.cat,Subcategoria:r.subcat,Cod_SAP:getSapCode(r.EAN_norm),EAN:r.EAN_norm,Descricao:r.desc,
-      SAP_Total:r.qt_sap,Unilog_Total:r.qt_uni,
-      Diferenca:diff,
-      Preco_SAP:semValor?'':(preco>0?preco:''),
-      Valor_Dif_Liquido:semValor?'':diff*preco,
-      Estado:r.qt_sap===r.qt_uni?'OK':r.qt_sap===0?'Só Unilog':r.qt_uni===0?'Só SAP':'Divergência',
-      Depositos_Com_Diferenca:r.depDiffs.map(d=>`${d.dep}(${d.diff>0?'+':''}${d.diff})`).join(' | ')
-    };
-  }).sort((a,b)=>Math.abs(b.Diferenca)-Math.abs(a.Diferenca));
+  const built=getEanDisplayedRows();
+  if(!built){toast('Sem dados','error');return;}
+  const rows=built.rows.slice();
+  if(sorts['ean'])applySort('ean',rows);
+  else rows.sort((a,b)=>Math.abs(b.diff)-Math.abs(a.diff));
+  if(!rows.length){toast('Nenhum EAN com os filtros actuais','info');return;}
+  const data=rows.map(r=>({
+    Categoria:r.cat,Subcategoria:r.subcat,Cod_SAP:getSapCode(r.EAN_norm),EAN:r.EAN_norm,Descricao:r.desc,
+    SAP_Total:r.qt_sap,Unilog_Total:r.qt_uni,
+    Diferenca:r.diff,
+    Preco_SAP:r.semValor?'':(r.preco>0?r.preco:''),
+    Valor_Dif_Liquido:r.semValor?'':r.valorDifLiq,
+    Estado:r.estado,
+    Depositos_Com_Diferenca:(r.depDiffs||[]).map(d=>`${d.dep}(${d.diff>0?'+':''}${d.diff})`).join(' | ')
+  }));
   const ws=XLSX.utils.json_to_sheet(data);
   ws['!cols']=[{wch:16},{wch:14},{wch:14},{wch:14},{wch:32},{wch:10},{wch:12},{wch:10},{wch:14},{wch:14},{wch:50}];
   const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Por EAN');
   XLSX.writeFile(wb,`conciliacao_por_ean_${company}_${new Date().toISOString().slice(0,10)}.xlsx`);
+  toast('Exportado: '+rows.length+' EAN'+(built.filtered?' (filtrado)':''),'success');
 }
 function renderReconPage(){
   if(!Object.keys(reconData).length){document.getElementById('reconEmpty').style.display='block';return;}
@@ -8679,28 +8694,8 @@ function renderPecas(){
   if(!pecasData.length){body.innerHTML='';empty.style.display='block';return;}
   empty.style.display='none';
 
-  const srch=document.getElementById('pecasSrch').value.toLowerCase();
-  const estadoF=document.getElementById('pecasEstado').value;
-
-  // Init sem rotação multiselect
   msUpdate('pecasRotacao',['3+ meses','6+ meses','9+ meses','12+ meses'],'Sem rotação','renderPecas');
-  const rotacaoVals=msGet('pecasRotacao');
-
-  let rows=[...pecasData];
-  if(srch)rows=rows.filter(r=>r.material.toLowerCase().includes(srch)||r.desc.toLowerCase().includes(srch));
-  if(estadoF==='stock')rows=rows.filter(r=>r.qt>0);
-  else if(estadoF==='zero')rows=rows.filter(r=>r.qt===0);
-  else if(estadoF==='repor')rows=rows.filter(r=>r.pedido12m>0);
-  if(rotacaoVals.size){
-    rows=rows.filter(r=>{
-      const m=r.semRotacaoMeses;
-      if(m===null)return false;
-      return(rotacaoVals.has('3+ meses')&&m>=3)||
-             (rotacaoVals.has('6+ meses')&&m>=6)||
-             (rotacaoVals.has('9+ meses')&&m>=9)||
-             (rotacaoVals.has('12+ meses')&&m>=12);
-    });
-  }
+  let rows=getPecasFilteredRows();
 
   if(sorts['pecas'])applySort('pecas',rows);
   else rows.sort((a,b)=>b.pedido12m-a.pedido12m||b.qt-a.qt);
@@ -8744,9 +8739,32 @@ function renderPecas(){
   scheduleColResize();
 }
 
+function getPecasFilteredRows(){
+  const srch=(document.getElementById('pecasSrch')?.value||'').toLowerCase();
+  const estadoF=document.getElementById('pecasEstado')?.value||'';
+  const rotacaoVals=msGet('pecasRotacao');
+  let rows=[...pecasData];
+  if(srch)rows=rows.filter(r=>r.material.toLowerCase().includes(srch)||r.desc.toLowerCase().includes(srch));
+  if(estadoF==='stock')rows=rows.filter(r=>r.qt>0);
+  else if(estadoF==='zero')rows=rows.filter(r=>r.qt===0);
+  else if(estadoF==='repor')rows=rows.filter(r=>r.pedido12m>0);
+  if(rotacaoVals.size){
+    rows=rows.filter(r=>{
+      const m=r.semRotacaoMeses;
+      if(m===null)return false;
+      return(rotacaoVals.has('3+ meses')&&m>=3)||
+             (rotacaoVals.has('6+ meses')&&m>=6)||
+             (rotacaoVals.has('9+ meses')&&m>=9)||
+             (rotacaoVals.has('12+ meses')&&m>=12);
+    });
+  }
+  return rows;
+}
 function exportPecasXlsx(){
   if(!pecasData.length){toast('Sem dados','error');return;}
-  const data=pecasData.map(r=>({
+  const rows=getPecasFilteredRows();
+  if(!rows.length){toast('Nenhuma peça com os filtros actuais','info');return;}
+  const data=rows.map(r=>({
     Codigo_SAP:r.material,Descricao:r.desc,Stock_Actual:r.qt,
     Preco_Un:r.preco,Valor_Total:r.valorTotal,
     Consumo_Medio_Mes:r.consumoMedio,Meses_Base:r.mesesBase,Cobertura_Meses:r.cobertura>=999?'Sem consumo':r.cobertura,
@@ -10261,10 +10279,26 @@ function updateSeg(key,val,tipo){
 }
 
 // ── EXPORT ──
-function exportTransXlsx(tipo){
+function getTransFilteredRows(tipo){
   const isEc=tipo==='ecommerce';
   const rows=isEc?transData.ecommerce:transData.qbrasil;
-  if(!rows.length){toast('Clica "Calcular" primeiro','error');return;}
+  const srch=(document.getElementById(isEc?'transEcSrch':'transQbSrch')?.value||'').toLowerCase();
+  const selCats=msGet(isEc?'transEcCat':'transQbCat');
+  const estadoVals=msGetVals(isEc?'transEcEstado':'transQbEstado');
+  let filtered=[...rows];
+  if(srch)filtered=filtered.filter(r=>matchProdSrch(srch,r.ean,r.desc));
+  if(selCats.size)filtered=filtered.filter(r=>selCats.has(r.cat));
+  if(estadoVals.has('ok'))filtered=filtered.filter(r=>r.necessidade===0);
+  else if(estadoVals.has('need'))filtered=filtered.filter(r=>r.necessidade>0&&!r.semValidade);
+  else if(estadoVals.has('nostock'))filtered=filtered.filter(r=>r.semValidade);
+  return filtered;
+}
+function exportTransXlsx(tipo){
+  const isEc=tipo==='ecommerce';
+  const src=isEc?transData.ecommerce:transData.qbrasil;
+  if(!src.length){toast('Clica "Calcular" primeiro','error');return;}
+  const rows=getTransFilteredRows(tipo);
+  if(!rows.length){toast('Nenhuma linha com os filtros actuais','info');return;}
   const data=rows.map(r=>{
     // Lotes text — match renderTrans logic
     let lotesTxt='';
@@ -10548,15 +10582,15 @@ function applyResizable(){scheduleColResize();}
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.43', function () {
       load('total-brasil.js', 'v=1.0.0');
-      load('insumos.js', 'v=1.0.0', bootApp, bootApp);
+      load('insumos.js', 'v=1.0.1', bootApp, bootApp);
     }, function () {
       var e = document.getElementById('arm-initErr');
       if (e) e.style.display = 'block';
-      load('insumos.js', 'v=1.0.0', bootApp, bootApp);
+      load('insumos.js', 'v=1.0.1', bootApp, bootApp);
     });
   }, function () {
     loadInventarioAcerto();
-    load('insumos.js', 'v=1.0.0', bootApp, bootApp);
+    load('insumos.js', 'v=1.0.1', bootApp, bootApp);
   });
   // Fallback if external scripts hang (e.g. network/CDN)
   setTimeout(bootApp, 8000);
