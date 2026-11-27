@@ -1,7 +1,7 @@
 /* Mapa Acertos — doc. acerto sem valor (redistribuição EAN neto zero; cx→0044 só se ainda fora) */
 (function (global) {
   'use strict';
-  const MAPA_ACERTOS_JS_VERSION = '1.0.17';
+  const MAPA_ACERTOS_JS_VERSION = '1.0.18';
   /** @deprecated test filter removed — full SAP-stock scope. Kept empty for old callers. */
   const MA_TEST_MATERIALS = [];
   /** @deprecated */
@@ -900,12 +900,18 @@
     );
     return sheetXml;
   }
+  /** Limpeza de depósito pode passar de 120 linhas; os outros docs ficam no fim do template. */
+  let _maDataEnd = DATA_END_ROW;
+  function maActiveDataEnd() {
+    return _maDataEnd || DATA_END_ROW;
+  }
   function maFixSumFormulas(sheetXml) {
+    const end = maActiveDataEnd();
     return sheetXml
-      .replace(/SUM\(K10:K128\)/g, 'SUM(K' + DATA_START_ROW + ':K' + DATA_END_ROW + ')')
-      .replace(/SUM\(N10:N128\)/g, 'SUM(N' + DATA_START_ROW + ':N' + DATA_END_ROW + ')')
-      .replace(/SUM\(K9:K128\)/g, 'SUM(K' + DATA_START_ROW + ':K' + DATA_END_ROW + ')')
-      .replace(/SUM\(N9:N128\)/g, 'SUM(N' + DATA_START_ROW + ':N' + DATA_END_ROW + ')');
+      .replace(/SUM\(K10:K128\)/g, 'SUM(K' + DATA_START_ROW + ':K' + end + ')')
+      .replace(/SUM\(N10:N128\)/g, 'SUM(N' + DATA_START_ROW + ':N' + end + ')')
+      .replace(/SUM\(K9:K128\)/g, 'SUM(K' + DATA_START_ROW + ':K' + end + ')')
+      .replace(/SUM\(N9:N128\)/g, 'SUM(N' + DATA_START_ROW + ':N' + end + ')');
   }
   /** Dev check: ensure first data row + L/M/O were actually written into sheet XML. */
   function maVerifySheetDiffCells(sheetXml, sheetName, dataRows) {
@@ -1388,6 +1394,201 @@
     if (typeof doSort === 'function') doSort('ma', col);
   }
 
+  function maStyledEmptyDataRow(rowNum) {
+    const styles = MA_CLEAN_STYLES;
+    const cols = MA_DATA_COLS.map(function (col) {
+      return '<c r="' + col + rowNum + '" s="' + styles[col] + '"/>';
+    }).join('');
+    return '<row r="' + rowNum + '" spans="1:15" s="14" customFormat="1" ht="19.15" customHeight="1">' + cols + '</row>';
+  }
+  /** One inventory-doc data row (Física / Contabilístico / Subir / Descer) — built as XML, not cell-by-cell replace. */
+  function maLimpezaDataRowXml(rowNum, row) {
+    const styles = MA_CLEAN_STYLES;
+    const preco = maRound3(row.preco > 0 ? row.preco : 0);
+    const q = maRowExcelQtys(row);
+    const existVal = preco > 0 ? maRound3(q.fisica * preco) : null;
+    const difVal = preco > 0 ? maRound3((q.subir - q.descer) * preco) : null;
+    const note = maJustification(row);
+    function text(col, value) {
+      return '<c r="' + col + rowNum + '" s="' + styles[col] + '" t="inlineStr"><is><t>' + maXmlEsc(value) + '</t></is></c>';
+    }
+    function num(col, value) {
+      return '<c r="' + col + rowNum + '" s="' + styles[col] + '"><v>' + value + '</v></c>';
+    }
+    function empty(col) {
+      return '<c r="' + col + rowNum + '" s="' + styles[col] + '"/>';
+    }
+    return '<row r="' + rowNum + '" spans="1:15" s="14" customFormat="1" ht="' + DATA_ROW_HEIGHT + '" customHeight="1">' +
+      text('A', row.material) +
+      text('B', row.desc || '') +
+      (row.lote ? text('C', row.lote) : empty('C')) +
+      text('D', row.depotSheet) +
+      empty('E') +
+      (preco > 0 ? num('F', preco) : empty('F')) +
+      empty('G') +
+      text('H', row.umb || 'UN') +
+      num('I', q.fisica) +
+      num('J', q.contabilistico) +
+      (existVal != null ? num('K', existVal) : empty('K')) +
+      (q.subir > 0 ? num('L', q.subir) : empty('L')) +
+      (q.descer > 0 ? num('M', q.descer) : empty('M')) +
+      (difVal != null ? num('N', difVal) : empty('N')) +
+      text('O', note) +
+      '</row>';
+  }
+  /** Move the totals row (and everything under it) down so more than 120 lines fit. */
+  function maShiftRowsFrom(sheetXml, fromRow, shift) {
+    if (!shift) return sheetXml;
+    var max = fromRow;
+    var re = /<row r="(\d+)"/g;
+    var m;
+    while ((m = re.exec(sheetXml))) {
+      var n = parseInt(m[1], 10);
+      if (n > max) max = n;
+    }
+    for (var r = max; r >= fromRow; r--) {
+      var dest = r + shift;
+      sheetXml = sheetXml.replace(new RegExp('r="([A-Z]+)' + r + '"', 'g'), 'r="$1__LD' + dest + '__"');
+      sheetXml = sheetXml.replace(new RegExp('<row r="' + r + '"', 'g'), '<row r="__LD' + dest + '__"');
+    }
+    sheetXml = sheetXml.replace(/__LD(\d+)__/g, '$1');
+    sheetXml = sheetXml.replace(/A129:/g, 'A' + (fromRow + shift) + ':');
+    sheetXml = sheetXml.replace(/<dimension ref="[^"]*"/, '<dimension ref="A1:O' + (max + shift) + '"');
+    return sheetXml;
+  }
+  function maReplaceDataBand(sheetXml, dataRows) {
+    const cap = DATA_END_ROW - DATA_START_ROW + 1;
+    const shift = Math.max(0, dataRows.length - cap);
+    const totalRow = DATA_END_ROW + 1 + shift;
+    const startTag = '<row r="' + DATA_START_ROW + '"';
+    const start = sheetXml.indexOf(startTag);
+    if (start < 0) throw new Error('Template sem linha ' + DATA_START_ROW);
+    const totalTag = '<row r="' + totalRow + '"';
+    const totalIdx = sheetXml.indexOf(totalTag, start);
+    if (totalIdx < 0) throw new Error('Template sem linha de totais (' + totalRow + ')');
+    var band = '';
+    for (var i = 0; i < dataRows.length; i++) band += maLimpezaDataRowXml(DATA_START_ROW + i, dataRows[i]);
+    if (dataRows.length < cap) {
+      for (var r = DATA_START_ROW + dataRows.length; r <= DATA_END_ROW; r++) band += maStyledEmptyDataRow(r);
+    }
+    return sheetXml.slice(0, start) + band + sheetXml.slice(totalIdx);
+  }
+  function maWorkbookKeepSheet(wbXml, fromName, toName) {
+    const tagRe = /<sheet\b[^>]*\/>/g;
+    var keep = null;
+    var m;
+    while ((m = tagRe.exec(wbXml))) {
+      const nm = m[0].match(/\bname="([^"]+)"/);
+      if (nm && nm[1] === fromName) keep = m[0];
+    }
+    if (!keep) throw new Error('Folha ' + fromName + ' em falta no template');
+    const safe = String(toName || fromName).replace(/[\\/*?:\[\]]/g, '').slice(0, 31) || fromName;
+    keep = keep.replace(/\bname="[^"]+"/, 'name="' + maXmlEsc(safe) + '"');
+    wbXml = wbXml.replace(/<sheets>[\s\S]*?<\/sheets>/, '<sheets>' + keep + '</sheets>');
+    wbXml = wbXml.replace(/<definedNames>[\s\S]*?<\/definedNames>/, '');
+    wbXml = wbXml.replace(/<customWorkbookViews>[\s\S]*?<\/customWorkbookViews>/, '');
+    const rid = (keep.match(/\br:id="([^"]+)"/) || [])[1];
+    return { xml: wbXml, sheetName: safe, rid: rid };
+  }
+  const LD_KEEP_SHEET = '0011';
+  const LD_DROP = ['1', '2', '3', '4'];
+  function maLimpezaDropUnusedParts(files) {
+    LD_DROP.forEach(function (n) {
+      delete files['xl/worksheets/sheet' + n + '.xml'];
+      delete files['xl/worksheets/_rels/sheet' + n + '.xml.rels'];
+      delete files['xl/drawings/drawing' + n + '.xml'];
+      delete files['xl/drawings/_rels/drawing' + n + '.xml.rels'];
+      delete files['xl/printerSettings/printerSettings' + n + '.bin'];
+    });
+    delete files['xl/calcChain.xml'];
+  }
+  function maLimpezaPatchContentTypes(ct, strFromU8, strToU8) {
+    var xml = strFromU8(ct);
+    LD_DROP.forEach(function (n) {
+      xml = xml.replace(new RegExp('<Override[^>]*sheet' + n + '\\.xml[^>]*/>', 'g'), '');
+      xml = xml.replace(new RegExp('<Override[^>]*drawing' + n + '\\.xml[^>]*/>', 'g'), '');
+    });
+    xml = xml.replace(/<Override[^>]*calcChain\.xml[^>]*\/>/g, '');
+    return strToU8(xml);
+  }
+  function maLimpezaPatchApp(appU8, sheetName, strFromU8, strToU8) {
+    if (!appU8) return appU8;
+    var xml = strFromU8(appU8);
+    xml = xml.replace(
+      /<HeadingPairs>[\s\S]*?<\/HeadingPairs>/,
+      '<HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Planilhas</vt:lpstr></vt:variant><vt:variant><vt:i4>1</vt:i4></vt:variant></vt:vector></HeadingPairs>'
+    );
+    xml = xml.replace(
+      /<TitlesOfParts>[\s\S]*?<\/TitlesOfParts>/,
+      '<TitlesOfParts><vt:vector size="1" baseType="lpstr"><vt:lpstr>' + maXmlEsc(sheetName) + '</vt:lpstr></vt:vector></TitlesOfParts>'
+    );
+    return strToU8(xml);
+  }
+  /**
+   * One inventory workbook for a single depot.
+   * rows use the same shape as the other acerto docs (qt_uni = física, qt_sap = contabilístico).
+   * @returns {{ outBuf: Uint8Array, written: number, sheetName: string, truncated: boolean }}
+   */
+  async function maExportLimpezaXlsx(rows, opts) {
+    opts = opts || {};
+    const ff = await maEnsureFflate();
+    if (!ff) throw new Error('fflate não carregado — recarrega a página');
+    const maxRows = 10000;
+    var truncated = rows.length > maxRows;
+    const dataRows = truncated ? rows.slice(0, maxRows) : rows.slice();
+    if (!dataRows.length) throw new Error('Sem linhas para o documento');
+    mapaAcertosTemplateBuf = null;
+    const buf = await loadMapaAcertosTemplate();
+    const api = maFflate();
+    const files = maNormalizeZipFiles(api.unzip(new Uint8Array(buf)));
+    const stylesU8 = maZipGet(files, 'xl/styles.xml');
+    if (stylesU8) files['xl/styles.xml'] = api.strToU8(maFixStylesXml(api.strFromU8(stylesU8)));
+    const sheetPaths = maBuildSheetPathMap(files);
+    const sheetPath = sheetPaths[LD_KEEP_SHEET];
+    if (!sheetPath) throw new Error('Template sem folha ' + LD_KEEP_SHEET);
+    const cap = DATA_END_ROW - DATA_START_ROW + 1;
+    const shift = Math.max(0, dataRows.length - cap);
+    _maDataEnd = Math.max(DATA_END_ROW, DATA_START_ROW + dataRows.length - 1);
+    try {
+    var sheetXml = api.strFromU8(maZipGet(files, sheetPath));
+    if (shift) sheetXml = maShiftRowsFrom(sheetXml, DATA_END_ROW + 1, shift);
+    sheetXml = maReplaceDataBand(sheetXml, dataRows);
+    sheetXml = maFixSumFormulas(sheetXml);
+    sheetXml = maEnsureColWidths(sheetXml);
+    const sheetName = String(opts.sheetName || dataRows[0].depotSheet || LD_KEEP_SHEET);
+    sheetXml = maReplaceCell(sheetXml, DEPOT_CELL, maCellText(DEPOT_CELL, maExtractStyle(sheetXml, DEPOT_CELL, '92'), sheetName));
+    if (opts.companyLabel) {
+      sheetXml = maReplaceCell(sheetXml, 'A2', maCellText('A2', maExtractStyle(sheetXml, 'A2', '72'), opts.companyLabel));
+    }
+    const a9 = sheetXml.match(new RegExp('<c r="A' + DATA_START_ROW + '"[^>]*>[\\s\\S]*?</c>'));
+    if (!a9 || !/<(?:v|t)>/.test(a9[0])) throw new Error('Folha sem dados na linha ' + DATA_START_ROW);
+    files[sheetPath] = api.strToU8(sheetXml);
+    var wbXml = api.strFromU8(maZipGet(files, 'xl/workbook.xml'));
+    const kept = maWorkbookKeepSheet(wbXml, LD_KEEP_SHEET, sheetName);
+    files['xl/workbook.xml'] = api.strToU8(kept.xml);
+    const relsPath = 'xl/_rels/workbook.xml.rels';
+    var rels = api.strFromU8(maZipGet(files, relsPath));
+    rels = rels.replace(/<Relationship\b[^>]*\/>/g, function (rel) {
+      const id = (rel.match(/\bId="([^"]+)"/) || [])[1];
+      const type = (rel.match(/\bType="([^"]+)"/) || [])[1] || '';
+      if (type.indexOf('/worksheet') >= 0 && id !== kept.rid) return '';
+      if (type.indexOf('calcChain') >= 0) return '';
+      return rel;
+    });
+    files[relsPath] = api.strToU8(rels);
+    maLimpezaDropUnusedParts(files);
+    const ct = maZipGet(files, '[Content_Types].xml');
+    if (ct) files['[Content_Types].xml'] = maLimpezaPatchContentTypes(ct, api.strFromU8, api.strToU8);
+    const app = maZipGet(files, 'docProps/app.xml');
+    if (app) files['docProps/app.xml'] = maLimpezaPatchApp(app, kept.sheetName, api.strFromU8, api.strToU8);
+    const outBuf = api.zip(files);
+    if (opts.filename) maDownloadXlsx(outBuf, opts.filename);
+    return { outBuf: outBuf, written: dataRows.length, sheetName: kept.sheetName, truncated: truncated };
+    } finally {
+      _maDataEnd = DATA_END_ROW;
+    }
+  }
+
   global.MAPA_ACERTOS_JS_VERSION = MAPA_ACERTOS_JS_VERSION;
   global.MA_TEST_MATERIALS = MA_TEST_MATERIALS;
   global.MAPA_ACERTOS_TEST_MATERIALS = MA_TEST_MATERIALS;
@@ -1399,6 +1600,7 @@
   global.exportMapaAcertosXlsx = exportMapaAcertosXlsx;
   global.mapaAcertosExportFilename = mapaAcertosExportFilename;
   global.maExportPatchedXlsx = maExportPatchedXlsx;
+  global.maExportLimpezaXlsx = maExportLimpezaXlsx;
   global.maPatchTemplateXlsx = maPatchTemplateXlsx;
   global.maPatchTemplateXlsxSheetJS = maPatchTemplateXlsxSheetJS;
   global.loadMapaAcertosTemplate = loadMapaAcertosTemplate;
