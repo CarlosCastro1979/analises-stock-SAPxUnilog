@@ -1239,8 +1239,8 @@ const NF_COLUMNS = [
   { key: 'valorDiff', label: 'Δ SAP', type: 'number', right: true, title: 'Diferença valor SAP − Unilog' },
   { key: 'nCte', label: 'Qtd CT-e', type: 'number', right: true, title: 'Quantidade de CT-e para esta NF/cobrança (col. E do Excel Unilog)' },
   { key: 'pago', label: 'Pago', type: 'number', right: true },
-  { key: 'esperado', label: 'Esperado (6%)', type: 'number', right: true },
-  { key: 'diff', label: 'Δ frete', type: 'number', right: true, title: 'Pago − esperado 6% (não é Δ SAP vs Unilog)' },
+  { key: 'esperado', label: 'Esperado (6%+imp.)', type: 'number', right: true },
+  { key: 'diff', label: 'Δ frete', type: 'number', right: true, title: 'Pago − esperado (6% + impostos 11,25%). TDE R$ 165 não entra. Não é Δ SAP vs Unilog.' },
   { key: 'pct', label: '% pago', type: 'number', right: true },
   { key: 'status', label: 'Estado', type: 'status' }
 ];
@@ -1256,7 +1256,7 @@ const SUB_COLUMNS = [
   { key: 'valorDiff', label: 'Δ SAP', type: 'number', right: true },
   { key: 'pago', label: 'Pago', type: 'number', right: true },
   { key: 'esperado', label: 'Esperado', type: 'number', right: true },
-  { key: 'diff', label: 'Δ frete', type: 'number', right: true, title: 'Pago − esperado 6% (não é Δ SAP vs Unilog)' },
+  { key: 'diff', label: 'Δ frete', type: 'number', right: true, title: 'Pago − esperado (6% + impostos 11,25%). TDE R$ 165 não entra. Não é Δ SAP vs Unilog.' },
   { key: 'pct', label: '% pago', type: 'number', right: true }
 ];
 
@@ -1280,7 +1280,7 @@ const MONTH_COLUMNS = [
   { key: 'totalNF', label: 'NFs', type: 'number', right: true },
   { key: 'totalValorNF', label: 'Faturação', type: 'number', right: true },
   { key: 'totalPago', label: 'Pago', type: 'number', right: true },
-  { key: 'totalEsperado', label: 'Esperado (6%)', type: 'number', right: true },
+  { key: 'totalEsperado', label: 'Esperado (6%+imp.)', type: 'number', right: true },
   { key: 'excesso', label: 'Excesso', type: 'number', right: true },
   { key: 'pctPagoSobreNF', label: '% pago/NF', type: 'number', right: true },
   { key: 'qtd_fix165', label: 'Sobr. R$165', type: 'number', right: true },
@@ -3206,9 +3206,21 @@ function applySapToNf(nf) {
 
   if ((!nf.valorNF || nf.valorNF === 0) && sapVal) {
     nf.valorNF = sapVal;
-    nf.esperado = nf.valorNF * CTE_PCT_TARGET;
-    nf.diff = nf.pago - nf.esperado;
     nf.pct = nf.valorNF > 0 ? nf.pago / nf.valorNF : 0;
+    const esperadoBase = cteEsperado(nf.valorNF);
+    const judged = (nf.nCte === 1 || nf.pagoCoalescedOnce) ? analyzeSingleCteMotivo(nf.pago, esperadoBase, nf.pct) : null;
+    if (judged?.tde) {
+      nf.tde = true;
+      nf.esperado = nf.pago;
+      nf.diff = 0;
+      nf.status = 'ok';
+      nf.motivo = judged.motivo;
+    } else {
+      nf.tde = false;
+      nf.esperado = esperadoBase;
+      nf.diff = nf.pago - esperadoBase;
+      if (judged) { nf.status = judged.status; nf.motivo = judged.motivo; }
+    }
   }
 
   const rawDiff = sapVal - unilogVal;
@@ -4398,16 +4410,21 @@ function isDevolucaoFlag(v) {
 const CTE_PCT_TARGET = 0.06;
 const CTE_PCT_LOW = 0.059;
 const CTE_PCT_HIGH = 0.061;
-/** Recurring flat overcharge seen on high-value NFs (still ~6% because NF is large). */
+/** Unilog: 2% ISS + 9,25% PIS/COFINS gross-up on the 6% (×1/0,8875), same as every Resumo. */
+const CTE_TAX_RATE = 0.1125;
+const CTE_TAX_GROSSUP = 1 / (1 - CTE_TAX_RATE);
+/** TDE — flat delivery fee on top of 6% + tax. Not a divergence. */
 const CTE_FIX_SURCHARGE = 165;
-const CTE_FIX_SURCHARGE_LO = 160;
-const CTE_FIX_SURCHARGE_HI = 170;
+const CTE_TDE_TOL = 1;
+
+function cteEsperado(valorNF) {
+  return num(valorNF) * CTE_PCT_TARGET * CTE_TAX_GROSSUP;
+}
 
 function fmtPp(v) { return (v * 100).toFixed(2) + ' p.p.'; }
 
-function isFixed165Surcharge(diff) {
-  const d = num(diff);
-  return d >= CTE_FIX_SURCHARGE_LO && d <= CTE_FIX_SURCHARGE_HI;
+function isTdeDiff(diff) {
+  return Math.abs(num(diff) - CTE_FIX_SURCHARGE) <= CTE_TDE_TOL;
 }
 
 function normCteKey(cte, idx) {
@@ -4451,43 +4468,53 @@ function resolveNfCteCount(ctes, qtdFromSource) {
 
 function analyzeSingleCteMotivo(pago, esperado, pct) {
   const diff = pago - esperado;
-  const diffPct = pct - CTE_PCT_TARGET;
-  if (isFixed165Surcharge(diff)) {
+  const pctNet = pct / CTE_TAX_GROSSUP;
+  const diffPct = pctNet - CTE_PCT_TARGET;
+  if (isTdeDiff(diff)) {
     return {
-      status: 'fix165',
-      motivo: `Sobretaxa fixa ~R$ ${CTE_FIX_SURCHARGE}: pagou ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperado)} — excedente +${fmtMoney(diff)}. Padrão recorrente de cobrança adicional; questionar transportador/Unilog.`
+      status: 'ok',
+      tde: true,
+      motivo: `Conforme: ${fmtMoney(pago)} = 6% + impostos 11,25% (${fmtMoney(esperado)}) + TDE ${fmtMoney(CTE_FIX_SURCHARGE)}.`
     };
   }
-  if (pct >= CTE_PCT_LOW && pct <= CTE_PCT_HIGH) {
-    return { status: 'ok', motivo: `Conforme: ${fmtMoney(pago)} (${fmtPct(pct)} da NF), esperado ${fmtMoney(esperado)}.` };
+  if (pctNet >= CTE_PCT_LOW && pctNet <= CTE_PCT_HIGH) {
+    return { status: 'ok', tde: false, motivo: `Conforme: ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperado)} (6% + impostos 11,25%).` };
   }
-  if (pct < CTE_PCT_LOW) {
+  if (pctNet < CTE_PCT_LOW) {
     return {
       status: 'low',
-      motivo: `Abaixo de 6%: pagou ${fmtMoney(pago)} (${fmtPct(pct)}) vs esperado ${fmtMoney(esperado)} — desvio ${fmtMoney(diff)} (${fmtPp(diffPct)}). Questionar Unilog.`
+      tde: false,
+      motivo: `Abaixo de 6% + impostos: pagou ${fmtMoney(pago)} (${fmtPct(pct)}) vs esperado ${fmtMoney(esperado)} — desvio ${fmtMoney(diff)} (${fmtPp(diffPct)}).`
     };
   }
   return {
     status: 'min',
-    motivo: `Acima de 6,1%: pagou ${fmtMoney(pago)} (${fmtPct(pct)}) vs esperado ${fmtMoney(esperado)} — excedente +${fmtMoney(diff)} (+${fmtPp(diffPct)}). Provável tarifa mínima em NF de baixo valor; distinto da sobretaxa fixa R$ ${CTE_FIX_SURCHARGE}.`
+    tde: false,
+    motivo: `Acima do esperado (6% + impostos 11,25%): pagou ${fmtMoney(pago)} (${fmtPct(pct)}) vs esperado ${fmtMoney(esperado)} — excedente +${fmtMoney(diff)} (+${fmtPp(diffPct)}).`
   };
 }
 
 function analyzeCteEntry(cte, idx, valorNF, nCteTotal) {
   const pago = num(cte.pago);
-  const esperado = valorNF * CTE_PCT_TARGET;
+  const esperadoBase = cteEsperado(valorNF);
   const pct = valorNF > 0 ? pago / valorNF : 0;
-  const diff = pago - esperado;
-  const diffPct = pct - CTE_PCT_TARGET;
+  let esperado = esperadoBase;
+  let diff = pago - esperadoBase;
+  const pctNet = pct / CTE_TAX_GROSSUP;
+  const diffPct = pctNet - CTE_PCT_TARGET;
   let explicacao;
 
-  if (nCteTotal === 1) {
+  if (nCteTotal === 1 && isTdeDiff(diff)) {
+    esperado = pago;
+    diff = 0;
+    explicacao = analyzeSingleCteMotivo(pago, esperadoBase, pct).motivo;
+  } else if (nCteTotal === 1) {
     explicacao = analyzeSingleCteMotivo(pago, esperado, pct).motivo;
   } else if (cte.devolucao) {
     explicacao = `Devolução — CT-e ${cte.numCte || ('#' + (idx + 1))}: ${fmtMoney(pago)} (${fmtPct(pct)} da NF). Validar se frete de retorno está correcto.`;
   } else {
-    const pctNote = pct > CTE_PCT_HIGH ? ' — possível cobrança sobre valor total da NF' : '';
-    explicacao = `CT-e ${cte.numCte || ('#' + (idx + 1))}: ${fmtMoney(pago)} = ${fmtPct(pct)} da NF${pctNote}. Desvio vs 6%: ${fmtMoney(diff)} (${fmtPp(diffPct)}). Validar individualmente.`;
+    const pctNote = pctNet > CTE_PCT_HIGH ? ' — possível cobrança sobre valor total da NF' : '';
+    explicacao = `CT-e ${cte.numCte || ('#' + (idx + 1))}: ${fmtMoney(pago)} = ${fmtPct(pct)} da NF${pctNote}. Desvio vs 6% + impostos: ${fmtMoney(diff)} (${fmtPp(diffPct)}). Validar individualmente.`;
   }
 
   return {
@@ -4558,9 +4585,11 @@ function buildNfRecord(g) {
   const nCte = resolveNfCteCount(ctesRaw, g.qtdCteFromSource);
   const ctes = ctesRaw.map((c, i) => analyzeCteEntry(c, i, g.valorNF, nCte));
   const { pago, coalescedOnce, identicalDistinct } = aggregateNfPago(ctes, g.valorNF);
-  const esperado = g.valorNF * CTE_PCT_TARGET;
-  const diff = pago - esperado;
+  const esperadoBase = cteEsperado(g.valorNF);
+  let esperado = esperadoBase;
+  let diff = pago - esperadoBase;
   const pct = g.valorNF > 0 ? pago / g.valorNF : 0;
+  let tde = false;
   // Several distinct CT-e with the same pago (each ~6% + imp. of the whole NF) — no devolução to explain it.
   const overchargeFlag = !!(identicalDistinct && nCte >= 2 && !g.temDevolucao);
   const overchargeEach = overchargeFlag ? num(ctes.find(c => num(c.pago) > 0)?.pago) : 0;
@@ -4570,7 +4599,14 @@ function buildNfRecord(g) {
   let status, motivo;
   // Legacy lines (no distinct Num. CTE) repeating the NF-level frete → classify like a single charge.
   if (nCte === 1 || (coalescedOnce && !g.temDevolucao)) {
-    ({ status, motivo } = analyzeSingleCteMotivo(pago, esperado, pct));
+    const judged = analyzeSingleCteMotivo(pago, esperadoBase, pct);
+    status = judged.status;
+    motivo = judged.motivo;
+    tde = !!judged.tde;
+    if (tde) {
+      esperado = pago;
+      diff = 0;
+    }
     if (coalescedOnce && nCte > 1) {
       motivo = `${nCte} CT-e com total fatura repetido nas linhas quinzenais — pago ${fmtMoney(pago)} (1×, não ×${nCte}). `
         + motivo;
@@ -4578,12 +4614,18 @@ function buildNfRecord(g) {
   } else {
     const nDev = ctes.filter(c => c.devolucao).length;
     const pendente = ctes.filter(c => c.validacao === 'pendente').length;
+    if (isTdeDiff(diff)) {
+      tde = true;
+      esperado = pago;
+      diff = 0;
+    }
+    const tdeNote = tde ? ` Excedente ${fmtMoney(CTE_FIX_SURCHARGE)} = TDE (não é divergência de valor).` : '';
     if (g.temDevolucao) {
       status = 'dev';
-      motivo = `${nCte} CT-e (${nDev} devolução). Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperado)} — desvio ${fmtMoney(diff)}. Validar cada CT-e abaixo${pendente ? ` (${pendente} pendentes)` : ''}.`;
+      motivo = `${nCte} CT-e (${nDev} devolução). Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperadoBase)} — desvio ${fmtMoney(pago - esperadoBase)}. Validar cada CT-e abaixo${pendente ? ` (${pendente} pendentes)` : ''}.${tdeNote}`;
     } else {
       status = 'flag';
-      motivo = `${nCte} CT-e sem devolução. Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) — desvio ${fmtMoney(diff)}. Cada CT-e precisa de validação individual${pendente ? ` (${pendente} pendentes)` : ''}.`;
+      motivo = `${nCte} CT-e sem devolução. Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) — desvio ${fmtMoney(pago - esperadoBase)}. Cada CT-e precisa de validação individual${pendente ? ` (${pendente} pendentes)` : ''}.${tdeNote}`;
     }
   }
 
@@ -4611,7 +4653,7 @@ function buildNfRecord(g) {
     valorNF: g.valorNF, valorUnilog: g.valorNF, valorSAP: null, valorDiff: null,
     sapFound: false, sapMissing: false, sapAnomalyType: '', sapAnomalyReason: '',
     sapValorMismatch: false,
-    nCte, pago, esperado, diff, pct, status, motivo, ctes,
+    nCte, pago, esperado, diff, pct, status, motivo, ctes, tde,
     temDevolucao: g.temDevolucao, dtNF: g.dtNF,
     dtNFQz: g.dtNFQz || g.dtNF || null,
     qtdCteFromSource: g.qtdCteFromSource || 0,
@@ -4973,7 +5015,7 @@ function monthExportRowFull(m, label) {
     'NFs': m.totalNF,
     'Faturação': m.totalValorNF,
     'Pago': m.totalPago,
-    'Esperado (6%)': m.totalEsperado,
+    'Esperado (6%+imp.)': m.totalEsperado,
     'Excesso': m.excesso,
     '% pago/NF': m.pctPagoSobreNF,
     'Excesso % vs esperado': m.excessoPct,
@@ -5018,7 +5060,7 @@ function buildMonthlyExportRows(rows) {
     'NFs': r['NFs'],
     'Faturação': r['Faturação'],
     'Pago': r['Pago'],
-    'Esperado (6%)': r['Esperado (6%)'],
+    'Esperado (6%+imp.)': r['Esperado (6%+imp.)'],
     'Excesso': r['Excesso'],
     '% pago/NF': r['% pago/NF'],
     'Sobretaxa R$165': r['Sobretaxa R$165'],
@@ -5230,7 +5272,7 @@ function nfExportRow(x) {
     'Devolução por explicar': x.devExplainFlag ? 'Sim' : 'Não',
     'Responsabilidade devolução': x.temDevolucao ? nfRespLabel(getNfResp(x.nf)?.resp) : '',
     'Nota devolução': x.temDevolucao ? (getNfResp(x.nf)?.nota || '') : '',
-    'Esperado (6%)': x.esperado,
+    'Esperado (6%+imp.)': x.esperado,
     'Diferença': x.diff,
     '% Pago': x.pct,
     'Estado': (statusMeta[x.status] || {}).label || x.status,
@@ -5291,13 +5333,13 @@ function exportFullWorkbook() {
     ['Faturação (valor total NFs)', s.totalValorNF],
     ['Total pago (frete)', s.totalPago],
     ['% pago sobre NFs', s.pctPagoSobreNF],
-    ['Esperado (6%)', s.totalEsperado],
+    ['Esperado (6%+imp.)', s.totalEsperado],
     ['Excesso líquido', s.excesso],
     ['Excesso positivo', s.excessoPositivo],
     ['Déficit', s.deficit],
     [],
     ['Categoria', 'Nº NFs', 'Diferença', 'Pago'],
-    ['Conforme (~6%)', s.byStatus.ok, s.excessoByStatus.ok, s.pagoByStatus.ok],
+    ['Conforme (6%+imp.)', s.byStatus.ok, s.excessoByStatus.ok, s.pagoByStatus.ok],
     ['Sobretaxa fixa (~R$ 165)', s.byStatus.fix165, s.excessoByStatus.fix165, s.pagoByStatus.fix165],
     ['Tarifa mínima', s.byStatus.min, s.excessoByStatus.min, s.pagoByStatus.min],
     ['Com devolução', s.byStatus.dev, s.excessoByStatus.dev, s.pagoByStatus.dev],
@@ -5492,7 +5534,7 @@ function renderAll() {
     } else if (cteAnalysisSource === 'quinzenal') {
       warnEl.style.display = 'block';
       warnEl.className = 'data-warn';
-      warnEl.innerHTML = '<strong>Análise a partir dos quinzenais B2B:</strong> 6% / R$165 / multi-CT-e usam linhas do relatório quinzenal (pago, Devolução, Num. CTE, Dt CTE). '
+      warnEl.innerHTML = '<strong>Análise a partir dos quinzenais B2B:</strong> esperado = 6% da NF com impostos 11,25% (gross-up Unilog). TDE de R$ 165 não é divergência. '
         + 'ZFACT continua a alimentar anomalias SAP.';
     } else {
       warnEl.style.display = 'none';
@@ -5507,11 +5549,10 @@ function renderAll() {
   const kpisEl = $('kpis');
   if (kpisEl) kpisEl.innerHTML = `
     <div class="kpi"><div class="label">Faturação (valor NFs)</div><div class="value">${fmtMoney(s.totalValorNF)}</div><div class="sub">${s.totalNF} notas fiscais</div></div>
-    <div class="kpi"><div class="label">Total pago (frete)</div><div class="value">${fmtMoney(s.totalPago)}</div><div class="sub">${fmtPct(s.pctPagoSobreNF)} sobre faturação (meta: 6%)</div></div>
-    <div class="kpi"><div class="label">Esperado (6%)</div><div class="value">${fmtMoney(s.totalEsperado)}</div></div>
-    <div class="kpi flag"><div class="label">Excesso líquido</div><div class="value">${fmtMoney(s.excesso)}</div><div class="sub">+${fmtPct(s.excessoPct)} vs esperado</div></div>
-    <div class="kpi"><div class="label">NFs conformes</div><div class="value">${s.byStatus.ok}</div><div class="sub">${s.totalNF ? fmtPct(s.byStatus.ok / s.totalNF) : '0%'} do total · sem sobretaxa R$165</div></div>
-    <div class="kpi${s.byStatus.fix165 ? ' flag' : ''}"><div class="label">Sobretaxa ~R$165</div><div class="value">${s.byStatus.fix165}</div><div class="sub">excedente R$160–170 · padrão recorrente</div></div>
+    <div class="kpi"><div class="label">Total pago (frete)</div><div class="value">${fmtMoney(s.totalPago)}</div><div class="sub">${fmtPct(s.pctPagoSobreNF)} sobre faturação (meta: 6% + 11,25%)</div></div>
+    <div class="kpi"><div class="label">Esperado (6%+imp.)</div><div class="value">${fmtMoney(s.totalEsperado)}</div></div>
+    <div class="kpi flag"><div class="label">Excesso líquido</div><div class="value">${fmtMoney(s.excesso)}</div><div class="sub">vs esperado, sem TDE</div></div>
+    <div class="kpi"><div class="label">NFs conformes</div><div class="value">${s.byStatus.ok}</div><div class="sub">${s.totalNF ? fmtPct(s.byStatus.ok / s.totalNF) : '0%'} do total · 6% + impostos, TDE R$ 165 incluída</div></div>
     <div class="kpi flag"><div class="label">NFs a investigar ⚠️</div><div class="value">${s.byStatus.flag}</div><div class="sub">múltiplos CT-e sem devolução</div></div>
     ${overchargeKpiHtml()}
     ${devExplainKpiHtml()}
@@ -5549,12 +5590,12 @@ function renderAll() {
     </div>`;
 
   const bd = [
-    { key: 'ok', cls: 'bd-ok', title: 'Conforme (~6%)', desc: '1 CT-e, pago entre 5,9% e 6,1% do valor da NF, sem sobretaxa fixa R$165.' },
-    { key: 'fix165', cls: 'bd-fix165', title: 'Sobretaxa fixa (~R$ 165)', desc: '1 CT-e com excedente entre R$160 e R$170 sobre o esperado (6%) — cobrança adicional recorrente, mesmo quando o % da NF fica ~6%.' },
-    { key: 'min', cls: 'bd-min', title: 'Tarifa mínima (provável)', desc: '1 CT-e acima de 6,1% — típico em NFs de baixo valor (frete mínimo do transportador). Distinto da sobretaxa fixa R$165.' },
+    { key: 'ok', cls: 'bd-ok', title: 'Conforme (6%+imp.)', desc: '1 CT-e dentro de 5,9%–6,1% da NF depois de tirar os impostos 11,25%, ou com TDE de R$ 165 (não é divergência).' },
+    { key: 'fix165', cls: 'bd-fix165', title: 'Sobretaxa fixa (~R$ 165)', desc: 'Legado — TDE de R$ 165 passa a contar como conforme.' },
+    { key: 'min', cls: 'bd-min', title: 'Tarifa mínima (provável)', desc: '1 CT-e acima de 6% + impostos, e o excedente não é a TDE de R$ 165.' },
     { key: 'dev', cls: 'bd-dev', title: 'Com devolução', desc: 'Múltiplos CT-e com retorno assinalado (ida + volta).' },
     { key: 'flag', cls: 'bd-flag', title: '⚠️ Sem devolução — investigar', desc: 'Múltiplos CT-e sem devolução — cada um pode cobrar % sobre a NF inteira.' },
-    { key: 'low', cls: 'bd-low', title: 'Abaixo do esperado', desc: '1 CT-e abaixo de 5,9% — pagou menos que os 6%.' },
+    { key: 'low', cls: 'bd-low', title: 'Abaixo do esperado', desc: '1 CT-e abaixo de 5,9% da NF depois de tirar os impostos — pagou menos que os 6% + 11,25%.' },
   ];
   const breakdownEl = $('breakdown');
   if (breakdownEl) {
@@ -5840,7 +5881,7 @@ function overchargeExportRows(list) {
       'Qtd CT-e': r.nCte,
       'Valor NF': r.valorNF,
       'Total pago': r.pago,
-      'Esperado (6%)': r.esperado,
+      'Esperado (6%+imp.)': r.esperado,
       'Excesso': r.excesso,
       '% pago': r.pct,
       'CT-e em 2 quinzenas': r.qzDup,
@@ -6093,7 +6134,7 @@ const DEV_EXP_COLUMNS = [
   { key: 'ctesTxt', label: 'CT-e (pago)', type: 'string' },
   { key: 'nCte', label: 'Qtd CT-e', type: 'number', right: true },
   { key: 'pago', label: 'Total pago', type: 'number', right: true },
-  { key: 'esperado', label: 'Esperado (6%)', type: 'number', right: true },
+  { key: 'esperado', label: 'Esperado (6%+imp.)', type: 'number', right: true },
   { key: 'diff', label: 'Excesso', type: 'number', right: true, title: 'Pago − 6% da NF' },
   { key: 'respLabel', label: 'Responsabilidade', type: 'string' },
   { key: 'nota', label: 'Nota', type: 'string' }
@@ -6158,7 +6199,7 @@ function devExpExportRows(list) {
       'CT-e (pago)': (x.ctes || []).map(c => `${c.numCte || '-'}: ${num(c.pago).toFixed(2)}${c.devolucao ? ' (dev.)' : ''}`).join('; '),
       'Qtd CT-e': r.nCte,
       'Total pago': r.pago,
-      'Esperado (6%)': r.esperado,
+      'Esperado (6%+imp.)': r.esperado,
       'Excesso': r.diff,
       'Responsabilidade': r.respLabel,
       'Nota': r.nota,
@@ -6249,7 +6290,7 @@ function renderAnomaliesPanel() {
 }
 
 const CATEGORY_META = {
-  ok: { title: 'Conforme (~6%)', cls: 'b-ok' },
+  ok: { title: 'Conforme (6%+imp.)', cls: 'b-ok' },
   fix165: { title: 'Sobretaxa fixa (~R$ 165)', cls: 'b-fix165' },
   min: { title: 'Tarifa mínima (provável)', cls: 'b-min' },
   dev: { title: 'Com devolução', cls: 'b-dev' },
@@ -6444,7 +6485,7 @@ function toggleDetail(tr, x) {
   }).join('');
   const valHead = multi ? '<th>Validação</th>' : '';
   const summaryExtra = x.nCte === 1
-    ? `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">Esperado 6%: ${fmtMoney(x.esperado)} · Desvio: <span style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)} (${fmtPp(x.pct - CTE_PCT_TARGET)})</span></p>`
+    ? `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">Esperado 6% + impostos 11,25%${x.tde ? ' + TDE R$ 165' : ''}: ${fmtMoney(x.esperado)} · Desvio: <span style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)} (${fmtPp(x.pct / CTE_TAX_GROSSUP - CTE_PCT_TARGET)})</span></p>`
     : `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">${x.nCte} CT-e · Total pago ${fmtMoney(x.pago)} (${fmtPct(x.pct)} da NF) · Validar ou rejeitar cada CT-e individualmente.</p>`;
   const sapBlock = x.sapMissing
     ? `<p style="margin:0 0 8px;font-size:11px;color:#b3261e;">
@@ -6465,7 +6506,7 @@ function toggleDetail(tr, x) {
     ${sapBlock}
     ${summaryExtra}
     <table class="cte-detail-table"><thead><tr>
-      <th>Nº CT-e</th><th>Data CT-e</th><th>Tipo Op.</th><th>Devolução</th><th>Peso</th><th>Pago</th><th>% NF</th><th>Desvio 6%</th><th>Explicação</th>${valHead}
+      <th>Nº CT-e</th><th>Data CT-e</th><th>Tipo Op.</th><th>Devolução</th><th>Peso</th><th>Pago</th><th>% NF</th><th>Δ vs esperado</th><th>Explicação</th>${valHead}
     </tr></thead><tbody>${ctesRows}</tbody></table>
   </div></td>`;
   tr.parentNode.insertBefore(dr, tr.nextSibling);
@@ -6995,7 +7036,7 @@ const QZ_MESES_ABREV = {
   jan: 1, fev: 2, mar: 3, abr: 4, mai: 5, jun: 6, jul: 7, ago: 8, set: 9, out: 10, nov: 11, dez: 12
 };
 /** Unilog Resumo impostos: 2% ISS + 9,25% PIS/COFINS gross-up on the frete (every Resumo so far = ×1,126761). */
-const QZ_UNILOG_TAX_GROSSUP = 1 / (1 - 0.1125);
+const QZ_UNILOG_TAX_GROSSUP = CTE_TAX_GROSSUP;
 
 const QZ_B2B_ALIASES = {
   nf: ['nota fiscal', 'nf', 'n nota fiscal'],
