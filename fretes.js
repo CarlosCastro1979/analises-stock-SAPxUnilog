@@ -289,17 +289,19 @@ function renderCteSubPanels() {
   }
   if (content) content.style.display = hasData ? 'block' : 'none';
   if (!hasData) return;
-  ['resumo', 'detalhe', 'anomalias', 'mensal', 'qzdup', 'overcharge', 'devexp'].forEach(sub => {
+  ['resumo', 'detalhe', 'anomalias', 'mensal', 'qzdup', 'overcharge', 'devexp', 'unilog'].forEach(sub => {
     const el = $('cte-sub-' + sub);
     if (el) el.style.display = activeCteSub === sub ? 'block' : 'none';
   });
   updateQzDupTabCount();
   updateOverchargeTabCount();
   updateDevExpTabCount();
+  updateUnilogClaimTabCount();
   if (activeCteSub === 'devexp') renderDevExplainPanel();
   if (activeCteSub === 'mensal') renderMonthlyTable();
   if (activeCteSub === 'qzdup') renderQzDupPanel();
   if (activeCteSub === 'overcharge') renderOverchargePanel();
+  if (activeCteSub === 'unilog') renderUnilogClaimPanel();
 }
 
 async function applyFretesFileLabelsFromMeta() {
@@ -372,7 +374,7 @@ function slimB2bRowForPersist(r) {
   return {
     nf: r.nf, nfKey: r.nfKey, valorNF: r.valorNF, pago: r.pago, nCte: r.nCte,
     transportador: r.transportador, destinatario: r.destinatario,
-    modalidade: r.modalidade || '',
+    modalidade: r.modalidade || '', uf: r.uf || '',
     mesKey: r.mesKey, mesLabel: r.mesLabel,
     quinzenaKey: r.quinzenaKey, quinzenaLabel: r.quinzenaLabel, fileName: r.fileName,
     operator: r.operator || undefined,
@@ -381,7 +383,7 @@ function slimB2bRowForPersist(r) {
     temDevolucao: !!r.temDevolucao,
     ctes: Array.isArray(r.ctes) ? r.ctes.map(c => ({
       numCte: c.numCte, dtCte: persistDateValue(c.dtCte), pago: num(c.pago),
-      devolucao: !!c.devolucao, tipoOp: c.tipoOp || '', peso: num(c.peso)
+      devolucao: !!c.devolucao, tipoOp: c.tipoOp || '', peso: num(c.peso), uf: c.uf || ''
     })) : undefined
   };
 }
@@ -1240,9 +1242,12 @@ const NF_COLUMNS = [
   { key: 'nCte', label: 'Qtd CT-e', type: 'number', right: true, title: 'Quantidade de CT-e para esta NF/cobrança (col. E do Excel Unilog)' },
   { key: 'pago', label: 'Pago', type: 'number', right: true },
   { key: 'esperado', label: 'Esperado (6%+imp.)', type: 'number', right: true },
-  { key: 'diff', label: 'Δ frete', type: 'number', right: true, title: 'Pago − esperado (6% + impostos 11,25%). TDE R$ 165 não entra. Não é Δ SAP vs Unilog.' },
+  { key: 'aceite', label: 'Válido', type: 'number', right: true, title: 'Adicional válido: frete mínimo, TDE com impostos, devolução responsabilidade Delta. Fora da diferença.' },
+  { key: 'diff', label: 'Não esperado', type: 'number', right: true, title: 'Pago − esperado (6% + impostos) − adicionais válidos. Não é Δ SAP vs Unilog.' },
   { key: 'pct', label: '% pago', type: 'number', right: true },
-  { key: 'status', label: 'Estado', type: 'status' }
+  { key: 'status', label: 'Estado', type: 'status' },
+  { key: 'custoOk', label: 'OK', type: 'number', right: true, title: 'Custo adicional válido — sai do não esperado.' },
+  { key: 'custoKo', label: 'KO', type: 'number', right: true, title: 'Custo não aceite — a reclamar / enviar à Unilog.' }
 ];
 
 const SUB_COLUMNS = [
@@ -1256,8 +1261,11 @@ const SUB_COLUMNS = [
   { key: 'valorDiff', label: 'Δ SAP', type: 'number', right: true },
   { key: 'pago', label: 'Pago', type: 'number', right: true },
   { key: 'esperado', label: 'Esperado', type: 'number', right: true },
-  { key: 'diff', label: 'Δ frete', type: 'number', right: true, title: 'Pago − esperado (6% + impostos 11,25%). TDE R$ 165 não entra. Não é Δ SAP vs Unilog.' },
-  { key: 'pct', label: '% pago', type: 'number', right: true }
+  { key: 'aceite', label: 'Válido', type: 'number', right: true, title: 'Adicional válido: frete mínimo, TDE, devolução Delta, validação manual.' },
+  { key: 'diff', label: 'Não esperado', type: 'number', right: true, title: 'Pago − esperado − adicionais válidos.' },
+  { key: 'pct', label: '% pago', type: 'number', right: true },
+  { key: 'custoOk', label: 'OK', type: 'number', right: true, title: 'Custo adicional válido — sai do não esperado.' },
+  { key: 'custoKo', label: 'KO', type: 'number', right: true, title: 'Custo não aceite — a reclamar Unilog.' }
 ];
 
 const SAP_ANOMALY_TYPE = 'NF não encontrada no SAP';
@@ -3208,19 +3216,25 @@ function applySapToNf(nf) {
     nf.valorNF = sapVal;
     nf.pct = nf.valorNF > 0 ? nf.pago / nf.valorNF : 0;
     const esperadoBase = cteEsperado(nf.valorNF);
-    const judged = (nf.nCte === 1 || nf.pagoCoalescedOnce) ? analyzeSingleCteMotivo(nf.pago, esperadoBase, nf.pct) : null;
-    if (judged?.tde) {
-      nf.tde = true;
-      nf.esperado = nf.pago;
-      nf.diff = 0;
+    const judged = (nf.nCte === 1 || nf.pagoCoalescedOnce) ? analyzeSingleCteMotivo(nf.pago, esperadoBase, nf.pct, nf.uf) : null;
+    nf.esperado = esperadoBase;
+    nf.esperadoBase = esperadoBase;
+    if (judged?.tde || judged?.freteMin) {
+      nf.tde = !!judged.tde;
+      nf.freteMin = !!judged.freteMin;
+      nf.freteMinExtra = num(judged.freteMinExtra);
+      nf.freteMinUf = judged.freteMinUf || '';
+      nf.freteMinBase = num(judged.freteMinBase);
       nf.status = 'ok';
       nf.motivo = judged.motivo;
-    } else {
+    } else if (judged) {
       nf.tde = false;
-      nf.esperado = esperadoBase;
-      nf.diff = nf.pago - esperadoBase;
-      if (judged) { nf.status = judged.status; nf.motivo = judged.motivo; }
+      nf.freteMin = false;
+      nf.freteMinExtra = 0;
+      nf.status = judged.status;
+      nf.motivo = judged.motivo;
     }
+    settleAceite(nf);
   }
 
   const rawDiff = sapVal - unilogVal;
@@ -4416,6 +4430,12 @@ const CTE_TAX_GROSSUP = 1 / (1 - CTE_TAX_RATE);
 /** TDE — flat delivery fee on top of 6% + tax. Not a divergence. */
 const CTE_FIX_SURCHARGE = 165;
 const CTE_TDE_TOL = 1;
+/** Frete mínimo por UF de destino (valor sem impostos, mesma base do Total Fatura). Abaixo disto cobram o mínimo. */
+const CTE_FRETE_MIN_UF = {
+  AC: 162.50, AL: 60, AM: 123.50, BA: 60, CE: 60, DF: 60, ES: 42, GO: 42,
+  MA: 79.80, MG: 42, MS: 79.80, MT: 79.80, PA: 79.80, PB: 60, PE: 60, PI: 117,
+  PR: 42, RJ: 42, RN: 79.90, RR: 123.50, RO: 79.90, RS: 55, SC: 46, SE: 60, SP: 29, TO: 79.80
+};
 
 function cteEsperado(valorNF) {
   return num(valorNF) * CTE_PCT_TARGET * CTE_TAX_GROSSUP;
@@ -4424,7 +4444,42 @@ function cteEsperado(valorNF) {
 function fmtPp(v) { return (v * 100).toFixed(2) + ' p.p.'; }
 
 function isTdeDiff(diff) {
-  return Math.abs(num(diff) - CTE_FIX_SURCHARGE) <= CTE_TDE_TOL;
+  const d = num(diff);
+  if (Math.abs(d - CTE_FIX_SURCHARGE) <= CTE_TDE_TOL) return true;
+  // TDE de R$ 165 também leva o gross-up de 11,25% → Δ ≈ R$ 185,92, não é divergência.
+  return Math.abs(d - CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP) <= CTE_TDE_TOL;
+}
+
+function normUf(v) {
+  const s = String(v || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
+  return CTE_FRETE_MIN_UF[s] != null ? s : '';
+}
+
+/** 6%+tax below the UF minimum and pago is that minimum (optionally + TDE). Extra is not a divergence. */
+function freteMinMatch(pago, esperado, uf) {
+  const pagoNet = num(pago) / CTE_TAX_GROSSUP;
+  const esperadoNet = num(esperado) / CTE_TAX_GROSSUP;
+  const tryOne = (minBase) => {
+    if (!(minBase > 0) || esperadoNet >= minBase - 0.05) return null;
+    const minGross = minBase * CTE_TAX_GROSSUP;
+    const tol = Math.max(1, minBase * 0.015);
+    const tde = isTdeDiff(num(pago) - minGross);
+    if (Math.abs(pagoNet - minBase) > tol && !tde) return null;
+    return { minBase, extra: minGross - num(esperado), tde };
+  };
+  const code = normUf(uf);
+  if (code) {
+    const hit = tryOne(CTE_FRETE_MIN_UF[code]);
+    return hit ? { uf: code, ...hit } : null;
+  }
+  let best = null;
+  Object.values(CTE_FRETE_MIN_UF).forEach(minBase => {
+    const hit = tryOne(minBase);
+    if (!hit) return;
+    const dist = Math.abs(pagoNet - minBase);
+    if (!best || dist < best.dist) best = { dist, uf: '', ...hit };
+  });
+  return best;
 }
 
 function normCteKey(cte, idx) {
@@ -4466,31 +4521,48 @@ function resolveNfCteCount(ctes, qtdFromSource) {
   return Math.max(fromRows, explicit, rowCount);
 }
 
-function analyzeSingleCteMotivo(pago, esperado, pct) {
+function analyzeSingleCteMotivo(pago, esperado, pct, uf) {
   const diff = pago - esperado;
   const pctNet = pct / CTE_TAX_GROSSUP;
   const diffPct = pctNet - CTE_PCT_TARGET;
+  const minHit = freteMinMatch(pago, esperado, uf);
+  if (minHit) {
+    const onde = minHit.uf ? ` ${minHit.uf}` : '';
+    const tdeTxt = minHit.tde ? ` + TDE ${fmtMoney(CTE_FIX_SURCHARGE)}` : '';
+    return {
+      status: 'ok',
+      tde: !!minHit.tde,
+      freteMin: true,
+      freteMinUf: minHit.uf,
+      freteMinBase: minHit.minBase,
+      freteMinExtra: minHit.extra,
+      motivo: `Conforme: frete mínimo${onde} ${fmtMoney(minHit.minBase)} (6% + impostos ${fmtMoney(esperado)} ficava abaixo). A mais ${fmtMoney(minHit.extra)} por frete mínimo${tdeTxt} — não é divergência.`
+    };
+  }
   if (isTdeDiff(diff)) {
     return {
       status: 'ok',
       tde: true,
-      motivo: `Conforme: ${fmtMoney(pago)} = 6% + impostos 11,25% (${fmtMoney(esperado)}) + TDE ${fmtMoney(CTE_FIX_SURCHARGE)}.`
+      freteMin: false,
+      motivo: `Conforme: ${fmtMoney(pago)} = 6% + impostos 11,25% (${fmtMoney(esperado)}) + TDE ${fmtMoney(CTE_FIX_SURCHARGE)} com impostos (${fmtMoney(CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP)}).`
     };
   }
   if (pctNet >= CTE_PCT_LOW && pctNet <= CTE_PCT_HIGH) {
-    return { status: 'ok', tde: false, motivo: `Conforme: ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperado)} (6% + impostos 11,25%).` };
+    return { status: 'ok', tde: false, freteMin: false, motivo: `Conforme: ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperado)} (6% + impostos 11,25%).` };
   }
   if (pctNet < CTE_PCT_LOW) {
     return {
       status: 'low',
       tde: false,
+      freteMin: false,
       motivo: `Abaixo de 6% + impostos: pagou ${fmtMoney(pago)} (${fmtPct(pct)}) vs esperado ${fmtMoney(esperado)} — desvio ${fmtMoney(diff)} (${fmtPp(diffPct)}).`
     };
   }
   return {
     status: 'min',
     tde: false,
-    motivo: `Acima do esperado (6% + impostos 11,25%): pagou ${fmtMoney(pago)} (${fmtPct(pct)}) vs esperado ${fmtMoney(esperado)} — excedente +${fmtMoney(diff)} (+${fmtPp(diffPct)}).`
+    freteMin: false,
+    motivo: `Acima do esperado (6% + impostos 11,25%): pagou ${fmtMoney(pago)} (${fmtPct(pct)}) vs esperado ${fmtMoney(esperado)} — excedente +${fmtMoney(diff)} (+${fmtPp(diffPct)}). Não é o frete mínimo da UF.`
   };
 }
 
@@ -4504,12 +4576,13 @@ function analyzeCteEntry(cte, idx, valorNF, nCteTotal) {
   const diffPct = pctNet - CTE_PCT_TARGET;
   let explicacao;
 
-  if (nCteTotal === 1 && isTdeDiff(diff)) {
+  const judgedLine = nCteTotal === 1 ? analyzeSingleCteMotivo(pago, esperadoBase, pct, cte.uf) : null;
+  if (judgedLine && (judgedLine.freteMin || judgedLine.tde)) {
     esperado = pago;
     diff = 0;
-    explicacao = analyzeSingleCteMotivo(pago, esperadoBase, pct).motivo;
+    explicacao = judgedLine.motivo;
   } else if (nCteTotal === 1) {
-    explicacao = analyzeSingleCteMotivo(pago, esperado, pct).motivo;
+    explicacao = judgedLine.motivo;
   } else if (cte.devolucao) {
     explicacao = `Devolução — CT-e ${cte.numCte || ('#' + (idx + 1))}: ${fmtMoney(pago)} (${fmtPct(pct)} da NF). Validar se frete de retorno está correcto.`;
   } else {
@@ -4590,6 +4663,11 @@ function buildNfRecord(g) {
   let diff = pago - esperadoBase;
   const pct = g.valorNF > 0 ? pago / g.valorNF : 0;
   let tde = false;
+  let freteMin = false;
+  let freteMinExtra = 0;
+  let freteMinUf = '';
+  let freteMinBase = 0;
+  const uf = normUf(g.uf) || normUf((ctes.find(c => c.uf) || {}).uf);
   // Several distinct CT-e with the same pago (each ~6% + imp. of the whole NF) — no devolução to explain it.
   const overchargeFlag = !!(identicalDistinct && nCte >= 2 && !g.temDevolucao);
   const overchargeEach = overchargeFlag ? num(ctes.find(c => num(c.pago) > 0)?.pago) : 0;
@@ -4599,14 +4677,14 @@ function buildNfRecord(g) {
   let status, motivo;
   // Legacy lines (no distinct Num. CTE) repeating the NF-level frete → classify like a single charge.
   if (nCte === 1 || (coalescedOnce && !g.temDevolucao)) {
-    const judged = analyzeSingleCteMotivo(pago, esperadoBase, pct);
+    const judged = analyzeSingleCteMotivo(pago, esperadoBase, pct, uf);
     status = judged.status;
     motivo = judged.motivo;
     tde = !!judged.tde;
-    if (tde) {
-      esperado = pago;
-      diff = 0;
-    }
+    freteMin = !!judged.freteMin;
+    freteMinExtra = num(judged.freteMinExtra);
+    freteMinUf = judged.freteMinUf || '';
+    freteMinBase = num(judged.freteMinBase);
     if (coalescedOnce && nCte > 1) {
       motivo = `${nCte} CT-e com total fatura repetido nas linhas quinzenais — pago ${fmtMoney(pago)} (1×, não ×${nCte}). `
         + motivo;
@@ -4614,11 +4692,7 @@ function buildNfRecord(g) {
   } else {
     const nDev = ctes.filter(c => c.devolucao).length;
     const pendente = ctes.filter(c => c.validacao === 'pendente').length;
-    if (isTdeDiff(diff)) {
-      tde = true;
-      esperado = pago;
-      diff = 0;
-    }
+    if (isTdeDiff(diff)) tde = true;
     const tdeNote = tde ? ` Excedente ${fmtMoney(CTE_FIX_SURCHARGE)} = TDE (não é divergência de valor).` : '';
     if (g.temDevolucao) {
       status = 'dev';
@@ -4648,12 +4722,13 @@ function buildNfRecord(g) {
     motivo += ` ↩ Devolução por explicar: ${nCte} CT-e distintos com o mesmo valor — indicar responsabilidade (Delta ou Unilog).`;
   }
 
-  return {
+  return settleAceite({
     nf: g.nf, cliente: g.cliente || '', transportador: g.transportador, modalidade: g.modalidade,
     valorNF: g.valorNF, valorUnilog: g.valorNF, valorSAP: null, valorDiff: null,
     sapFound: false, sapMissing: false, sapAnomalyType: '', sapAnomalyReason: '',
     sapValorMismatch: false,
-    nCte, pago, esperado, diff, pct, status, motivo, ctes, tde,
+    nCte, pago, esperado, diff, pct, status, motivo, ctes, tde, uf,
+    freteMin, freteMinExtra, freteMinUf, freteMinBase,
     temDevolucao: g.temDevolucao, dtNF: g.dtNF,
     dtNFQz: g.dtNFQz || g.dtNF || null,
     qtdCteFromSource: g.qtdCteFromSource || 0,
@@ -4667,7 +4742,48 @@ function buildNfRecord(g) {
     qzForaPago,
     mesKey: g.mesKey || g.qzMesKey || null,
     qzMesKey: g.qzMesKey || g.mesKey || null
-  };
+  });
+}
+
+function settleAceite(rec) {
+  if (!rec) return rec;
+  if (rec.esperadoBase == null) rec.esperadoBase = num(rec.esperado);
+  const base = rec.esperadoBase;
+  rec.esperado = base;
+  const raw = num(rec.pago) - base;
+  let min = 0, tde = 0, devDelta = 0;
+  if (rec.freteMin) min = Math.max(0, num(rec.freteMinExtra));
+  if (rec.tde) tde = Math.max(0, raw - min);
+  if (rec.temDevolucao && getNfResp(rec.nf)?.resp === 'Delta') {
+    devDelta = Math.max(0, raw - min - tde);
+    rec.devDelta = true;
+  } else {
+    rec.devDelta = false;
+  }
+  const mark = getNfOk(rec.nf);
+  const verdict = nfVerdictOf(mark);
+  rec.custoOk = verdict === 'ok' ? 1 : 0;
+  rec.custoKo = verdict === 'ko' ? 1 : 0;
+  const manual = rec.custoOk ? Math.max(0, raw - min - tde - devDelta) : 0;
+  rec.aceiteMin = min;
+  rec.aceiteTde = tde;
+  rec.aceiteDevDelta = devDelta;
+  rec.aceiteManual = manual;
+  rec.aceite = min + tde + devDelta + manual;
+  rec.diff = raw - rec.aceite;
+  const deltaNote = ' Responsabilidade Delta — o excedente conta como custo válido, fora da diferença.';
+  const okMark = ' Validado manualmente — ';
+  const koMark = ' KO — a reclamar Unilog';
+  rec.motivo = String(rec.motivo || '')
+    .replace(/ Responsabilidade Delta — o excedente conta como custo válido, fora da diferença\.$/, '')
+    .replace(/ Validado manualmente — [^.]*\./, '')
+    .replace(/ KO — a reclamar Unilog( — [^.]+)?\./, '');
+  if (rec.devDelta && devDelta > 0.005) rec.motivo += deltaNote;
+  const notaEsc = String(mark?.nota || '').replace(/\s+/g, ' ').trim()
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (manual > 0.005) rec.motivo += okMark + (notaEsc || 'custo adicional aceite') + '.';
+  else if (rec.custoKo) rec.motivo += koMark + (notaEsc ? ' — ' + notaEsc : '') + '.';
+  return rec;
 }
 
 function setCteValidacao(nfStr, cteKey, value) {
@@ -4680,7 +4796,7 @@ function setCteValidacao(nfStr, cteKey, value) {
     nf: nf.nf, cliente: nf.cliente, transportador: nf.transportador, modalidade: nf.modalidade,
     valorNF: nf.valorNF, ctes: nf.ctes, temDevolucao: nf.temDevolucao, dtNF: nf.dtNF,
     dtNFQz: nf.dtNFQz, qtdCteFromSource: nf.qtdCteFromSource,
-    mesKey: nf.mesKey, qzMesKey: nf.qzMesKey
+    mesKey: nf.mesKey, qzMesKey: nf.qzMesKey, uf: nf.uf
   });
   Object.assign(nf, rebuilt);
   delete nf.mesRef;
@@ -4720,7 +4836,8 @@ function processRows(rows, fileName, sheetName, headers, opts = {}) {
       dtNFQz: r.dtNFQz || r.dtNF || null,
       cliente: '', qtdCteFromSource: 0,
       mesKey: r.mesKey || r.qzMesKey || null,
-      qzMesKey: r.qzMesKey || r.mesKey || null
+      qzMesKey: r.qzMesKey || r.mesKey || null,
+      uf: normUf(r.uf)
     };
     const g = byNF[nfKey];
     const qtdRow = num(r.qtdCte);
@@ -4742,8 +4859,10 @@ function processRows(rows, fileName, sheetName, headers, opts = {}) {
       numCte: r.numCte, dtCte: r.dtCte, pago: num(r.pago),
       devolucao: isDev,
       tipoOp: r.tipoOp, peso: num(r.peso),
-      qzFirst: r.qzFirst || null, qzAlsoIn: r.qzAlsoIn || null, qzForaQz: r.qzForaQz || null
+      qzFirst: r.qzFirst || null, qzAlsoIn: r.qzAlsoIn || null, qzForaQz: r.qzForaQz || null,
+      uf: normUf(r.uf) || g.uf || ''
     });
+    if (!g.uf && r.uf) g.uf = normUf(r.uf);
     if (isDev) g.temDevolucao = true;
   });
 
@@ -4793,7 +4912,8 @@ async function processRowsAsync(rows, fileName, sheetName, headers, opts = {}) {
         dtNFQz: r.dtNFQz || r.dtNF || null,
         cliente: '', qtdCteFromSource: 0,
         mesKey: r.mesKey || r.qzMesKey || null,
-        qzMesKey: r.qzMesKey || r.mesKey || null
+        qzMesKey: r.qzMesKey || r.mesKey || null,
+        uf: normUf(r.uf)
       };
       const g = byNF[nfKey];
       const qtdRow = num(r.qtdCte);
@@ -4815,8 +4935,10 @@ async function processRowsAsync(rows, fileName, sheetName, headers, opts = {}) {
         numCte: r.numCte, dtCte: r.dtCte, pago: num(r.pago),
         devolucao: isDev,
         tipoOp: r.tipoOp, peso: num(r.peso),
-        qzFirst: r.qzFirst || null, qzAlsoIn: r.qzAlsoIn || null, qzForaQz: r.qzForaQz || null
+        qzFirst: r.qzFirst || null, qzAlsoIn: r.qzAlsoIn || null, qzForaQz: r.qzForaQz || null,
+        uf: normUf(r.uf) || g.uf || ''
       });
+      if (!g.uf && r.uf) g.uf = normUf(r.uf);
       if (isDev) g.temDevolucao = true;
     }
     if (end < rows.length) {
@@ -4851,7 +4973,8 @@ function computeSummary(list, fileName) {
   const totalPago = list.reduce((s, x) => s + x.pago, 0);
   const totalValorNF = list.reduce((s, x) => s + x.valorNF, 0);
   const totalEsperado = list.reduce((s, x) => s + x.esperado, 0);
-  const excesso = totalPago - totalEsperado;
+  const totalAceite = list.reduce((s, x) => s + num(x.aceite), 0);
+  const excesso = list.reduce((s, x) => s + num(x.diff), 0);
   const dates = list.flatMap(x => x.ctes.map(c => parseCteDateValue(c.dtCte))).filter(Boolean);
   const periodoInicio = dates.length ? new Date(Math.min(...dates)) : null;
   const periodoFim = dates.length ? new Date(Math.max(...dates)) : null;
@@ -4863,6 +4986,9 @@ function computeSummary(list, fileName) {
   let excessoPositivo = 0, deficit = 0;
 
   let nValorMismatch = 0, nSapMatched = 0, nSapMissing = 0;
+  let nFreteMin = 0, freteMinExtra = 0;
+  let aceiteMin = 0, aceiteTde = 0, aceiteDevDelta = 0, aceiteManual = 0, nDevDelta = 0, nTde = 0, nValidado = 0;
+  let nOneAbove = 0, excessoOne = 0, nMultiAbove = 0, excessoMulti = 0;
   list.forEach(x => {
     byStatus[x.status]++;
     excessoByStatus[x.status] += x.diff;
@@ -4870,9 +4996,21 @@ function computeSummary(list, fileName) {
     if (x.nCte === 1) nUnicoCte++; else nMultiplosCte++;
     if (x.diff > 0) excessoPositivo += x.diff;
     else if (x.diff < 0) deficit += x.diff;
+    if (num(x.diff) > 0.5) {
+      if (x.nCte === 1) { nOneAbove++; excessoOne += num(x.diff); }
+      else { nMultiAbove++; excessoMulti += num(x.diff); }
+    }
     if (x.sapFound) nSapMatched++;
     if (x.sapMissing) nSapMissing++;
     if (x.sapValorMismatch) nValorMismatch++;
+    if (x.freteMin) { nFreteMin++; freteMinExtra += num(x.freteMinExtra); }
+    if (x.tde) nTde++;
+    if (x.devDelta) nDevDelta++;
+    if (x.custoOk) nValidado++;
+    aceiteMin += num(x.aceiteMin);
+    aceiteTde += num(x.aceiteTde);
+    aceiteDevDelta += num(x.aceiteDevDelta);
+    aceiteManual += num(x.aceiteManual);
   });
 
   return {
@@ -4881,6 +5019,9 @@ function computeSummary(list, fileName) {
     excessoPositivo, deficit, excessoPct: totalEsperado ? excesso / totalEsperado : 0,
     periodoInicio, periodoFim, byStatus, excessoByStatus, pagoByStatus,
     nUnicoCte, nMultiplosCte, nValorMismatch, nSapMatched, nSapMissing,
+    nFreteMin, freteMinExtra, totalAceite,
+    aceiteMin, aceiteTde, aceiteDevDelta, aceiteManual, nDevDelta, nTde, nValidado,
+    nOneAbove, excessoOne, nMultiAbove, excessoMulti,
     sapLoaded: isSapLoaded()
   };
 }
@@ -5021,7 +5162,7 @@ function monthExportRowFull(m, label) {
     'Excesso % vs esperado': m.excessoPct,
     'Conformes': m.qtd_ok,
     'Sobretaxa R$165': m.qtd_fix165,
-    'Tarifa mínima': m.qtd_min,
+    'Acima do esperado': m.qtd_min,
     'Com devolução': m.qtd_dev,
     'A investigar': m.qtd_flag,
     'Abaixo': m.qtd_low
@@ -5064,7 +5205,7 @@ function buildMonthlyExportRows(rows) {
     'Excesso': r['Excesso'],
     '% pago/NF': r['% pago/NF'],
     'Sobretaxa R$165': r['Sobretaxa R$165'],
-    'Tarifa mínima': r['Tarifa mínima'],
+    'Acima do esperado': r['Acima do esperado'] ?? r['Tarifa mínima'],
     'A investigar': r['A investigar'],
     'Conformes': r['Conformes']
   }));
@@ -5272,8 +5413,15 @@ function nfExportRow(x) {
     'Devolução por explicar': x.devExplainFlag ? 'Sim' : 'Não',
     'Responsabilidade devolução': x.temDevolucao ? nfRespLabel(getNfResp(x.nf)?.resp) : '',
     'Nota devolução': x.temDevolucao ? (getNfResp(x.nf)?.nota || '') : '',
+    'UF destino': x.freteMinUf || x.uf || '',
+    'Frete mínimo': x.freteMin ? 'Sim' : 'Não',
+    'A mais frete mínimo': x.freteMinExtra || 0,
     'Esperado (6%+imp.)': x.esperado,
-    'Diferença': x.diff,
+    'Adicional válido': x.aceite || 0,
+    'Validação': nfVerdictLabel(nfVerdictOf(getNfOk(x.nf))),
+    'Observação validação': getNfOk(x.nf)?.nota || '',
+    'Adicional validado': x.aceiteManual || 0,
+    'Não esperado': x.diff,
     '% Pago': x.pct,
     'Estado': (statusMeta[x.status] || {}).label || x.status,
     'Motivo': x.motivo,
@@ -5334,14 +5482,15 @@ function exportFullWorkbook() {
     ['Total pago (frete)', s.totalPago],
     ['% pago sobre NFs', s.pctPagoSobreNF],
     ['Esperado (6%+imp.)', s.totalEsperado],
-    ['Excesso líquido', s.excesso],
+    ['Adicionais válidos', s.totalAceite || 0],
+    ['Não esperado', s.excesso],
     ['Excesso positivo', s.excessoPositivo],
     ['Déficit', s.deficit],
     [],
     ['Categoria', 'Nº NFs', 'Diferença', 'Pago'],
     ['Conforme (6%+imp.)', s.byStatus.ok, s.excessoByStatus.ok, s.pagoByStatus.ok],
     ['Sobretaxa fixa (~R$ 165)', s.byStatus.fix165, s.excessoByStatus.fix165, s.pagoByStatus.fix165],
-    ['Tarifa mínima', s.byStatus.min, s.excessoByStatus.min, s.pagoByStatus.min],
+    ['Acima do esperado', s.byStatus.min, s.excessoByStatus.min, s.pagoByStatus.min],
     ['Com devolução', s.byStatus.dev, s.excessoByStatus.dev, s.pagoByStatus.dev],
     ['Sem devolução — investigar', s.byStatus.flag, s.excessoByStatus.flag, s.pagoByStatus.flag],
     ['Abaixo do esperado', s.byStatus.low, s.excessoByStatus.low, s.pagoByStatus.low],
@@ -5434,6 +5583,8 @@ function getFilteredNFs() {
   const qzForaF = $('filterQzFora')?.checked;
   const overchargeF = $('filterOvercharge')?.checked;
   const devExpF = $('filterDevExplain')?.checked;
+  const oneAboveF = $('filterOneAbove')?.checked;
+  const multiAboveF = $('filterMultiAbove')?.checked;
   let list = currentNFs;
   if (statusF) list = list.filter(x => x.status === statusF);
   if (transpF) list = list.filter(x => x.transportador === transpF);
@@ -5444,6 +5595,8 @@ function getFilteredNFs() {
   if (qzForaF) list = list.filter(x => x.qzForaCount > 0);
   if (overchargeF) list = list.filter(x => x.overchargeFlag);
   if (devExpF) list = list.filter(x => x.devExplainFlag);
+  if (oneAboveF) list = list.filter(x => x.nCte === 1 && num(x.diff) > 0.5);
+  if (multiAboveF) list = list.filter(x => x.nCte > 1 && num(x.diff) > 0.5);
   if (searchF) list = list.filter(x =>
     String(x.nf).includes(searchF) ||
     String(x.cliente || '').toLowerCase().includes(searchF)
@@ -5534,7 +5687,7 @@ function renderAll() {
     } else if (cteAnalysisSource === 'quinzenal') {
       warnEl.style.display = 'block';
       warnEl.className = 'data-warn';
-      warnEl.innerHTML = '<strong>Análise a partir dos quinzenais B2B:</strong> esperado = 6% da NF com impostos 11,25% (gross-up Unilog). TDE de R$ 165 não é divergência. '
+      warnEl.innerHTML = '<strong>Análise a partir dos quinzenais B2B:</strong> esperado = 6% da NF com impostos 11,25% (gross-up Unilog). Frete mínimo, TDE (R$ 165 já com impostos) e devoluções com responsabilidade Delta ficam em adicionais válidos e não entram na diferença. '
         + 'ZFACT continua a alimentar anomalias SAP.';
     } else {
       warnEl.style.display = 'none';
@@ -5550,12 +5703,20 @@ function renderAll() {
   if (kpisEl) kpisEl.innerHTML = `
     <div class="kpi"><div class="label">Faturação (valor NFs)</div><div class="value">${fmtMoney(s.totalValorNF)}</div><div class="sub">${s.totalNF} notas fiscais</div></div>
     <div class="kpi"><div class="label">Total pago (frete)</div><div class="value">${fmtMoney(s.totalPago)}</div><div class="sub">${fmtPct(s.pctPagoSobreNF)} sobre faturação (meta: 6% + 11,25%)</div></div>
-    <div class="kpi"><div class="label">Esperado (6%+imp.)</div><div class="value">${fmtMoney(s.totalEsperado)}</div></div>
-    <div class="kpi flag"><div class="label">Excesso líquido</div><div class="value">${fmtMoney(s.excesso)}</div><div class="sub">vs esperado, sem TDE</div></div>
-    <div class="kpi"><div class="label">NFs conformes</div><div class="value">${s.byStatus.ok}</div><div class="sub">${s.totalNF ? fmtPct(s.byStatus.ok / s.totalNF) : '0%'} do total · 6% + impostos, TDE R$ 165 incluída</div></div>
+    <div class="kpi"><div class="label">Esperado (6%+imp.)</div><div class="value">${fmtMoney(s.totalEsperado)}</div><div class="sub">só o contratual</div></div>
+    <div class="kpi"><div class="label">Adicionais válidos</div><div class="value">${fmtMoney(s.totalAceite || 0)}</div><div class="sub">mín ${fmtMoney(s.aceiteMin || 0)} · TDE ${fmtMoney(s.aceiteTde || 0)} · dev. Delta ${fmtMoney(s.aceiteDevDelta || 0)} · validado ${fmtMoney(s.aceiteManual || 0)} · fora do Δ</div></div>
+    <div class="kpi flag"><div class="label">Não esperado</div><div class="value">${fmtMoney(s.excesso)}</div><div class="sub">1 CT-e: ${s.nOneAbove || 0} NF · ${fmtMoney(s.excessoOne || 0)} · multi: ${s.nMultiAbove || 0} NF · ${fmtMoney(s.excessoMulti || 0)}</div></div>
+    <div class="kpi flag qz-kpi-filter" data-cte-filter="filterOneAbove" role="button" tabindex="0" title="Ver NFs com 1 CT-e e custo acima do esperado">
+      <div class="label">1 CT-e acima</div><div class="value">${s.nOneAbove || 0}</div>
+      <div class="sub">${fmtMoney(s.excessoOne || 0)} · não é por múltiplos CT-e</div></div>
+    <div class="kpi flag qz-kpi-filter" data-cte-filter="filterMultiAbove" role="button" tabindex="0" title="Ver NFs com 2+ CT-e e custo acima do esperado">
+      <div class="label">Multi CT-e acima</div><div class="value">${s.nMultiAbove || 0}</div>
+      <div class="sub">${fmtMoney(s.excessoMulti || 0)} · investigar / reclamar</div></div>
+    <div class="kpi"><div class="label">NFs conformes</div><div class="value">${s.byStatus.ok}</div><div class="sub">${s.totalNF ? fmtPct(s.byStatus.ok / s.totalNF) : '0%'} do total</div></div>
     <div class="kpi flag"><div class="label">NFs a investigar ⚠️</div><div class="value">${s.byStatus.flag}</div><div class="sub">múltiplos CT-e sem devolução</div></div>
     ${overchargeKpiHtml()}
     ${devExplainKpiHtml()}
+    ${unilogClaimKpiHtml()}
     ${qzDupKpiHtml()}
     ${qzForaKpiHtml()}
     ${sapKpi}
@@ -5565,7 +5726,10 @@ function renderAll() {
   });
   kpisEl?.querySelectorAll('[data-cte-filter]').forEach(k => {
     k.addEventListener('click', () => {
-      const chk = $(k.dataset.cteFilter);
+      const id = k.dataset.cteFilter;
+      const chk = $(id);
+      if (id === 'filterOneAbove') { const o = $('filterMultiAbove'); if (o) o.checked = false; }
+      if (id === 'filterMultiAbove') { const o = $('filterOneAbove'); if (o) o.checked = false; }
       if (chk) chk.checked = true;
       switchCteSub('detalhe');
       renderTable();
@@ -5576,24 +5740,25 @@ function renderAll() {
   const reconcileBox = $('reconcileBox');
   if (reconcileBox) reconcileBox.innerHTML = `
     <div class="reconcile">
-      <strong>Reconciliação:</strong> Faturação ${fmtMoney(s.totalValorNF)} · Pago ${fmtMoney(s.totalPago)} (${fmtPct(s.pctPagoSobreNF)}) = Esperado ${fmtMoney(s.totalEsperado)} + Excesso ${fmtMoney(s.excessoPositivo)} + Déficit ${fmtMoney(s.deficit)}
+      <strong>Reconciliação:</strong> Pago ${fmtMoney(s.totalPago)} = Esperado ${fmtMoney(s.totalEsperado)} + Adicionais válidos ${fmtMoney(s.totalAceite || 0)} + Não esperado ${fmtMoney(s.excesso)}
       <div class="eq">
         <span class="chip ok"><strong>${fmtMoney(s.totalPago)}</strong> pago</span>
         <span>=</span>
         <span class="chip">${fmtMoney(s.totalEsperado)} esperado</span>
         <span>+</span>
-        <span class="chip pos">${fmtMoney(s.excessoPositivo)} excesso</span>
+        <span class="chip">${fmtMoney(s.totalAceite || 0)} válidos</span>
         <span>+</span>
-        <span class="chip neg">${fmtMoney(s.deficit)} déficit</span>
-        <span style="color:var(--gray);font-size:12px;">(${Math.abs(s.totalPago - (s.totalEsperado + s.excessoPositivo + s.deficit)) < 0.02 ? '✓ bate certo' : 'verificar arredondamentos'})</span>
+        <span class="chip pos">${fmtMoney(s.excesso)} não esperado</span>
+        <span style="color:var(--gray);font-size:12px;">(${Math.abs(s.totalPago - (s.totalEsperado + (s.totalAceite || 0) + s.excesso)) < 0.05 ? '✓ bate certo' : 'verificar arredondamentos'})</span>
       </div>
+      <div style="margin-top:8px;font-size:11px;color:var(--muted);">Não esperado: <strong>${s.nOneAbove || 0}</strong> NF com 1 CT-e (${fmtMoney(s.excessoOne || 0)}) + <strong>${s.nMultiAbove || 0}</strong> NF com 2+ CT-e (${fmtMoney(s.excessoMulti || 0)}).</div>
     </div>`;
 
   const bd = [
     { key: 'ok', cls: 'bd-ok', title: 'Conforme (6%+imp.)', desc: '1 CT-e dentro de 5,9%–6,1% da NF depois de tirar os impostos 11,25%, ou com TDE de R$ 165 (não é divergência).' },
     { key: 'fix165', cls: 'bd-fix165', title: 'Sobretaxa fixa (~R$ 165)', desc: 'Legado — TDE de R$ 165 passa a contar como conforme.' },
-    { key: 'min', cls: 'bd-min', title: 'Tarifa mínima (provável)', desc: '1 CT-e acima de 6% + impostos, e o excedente não é a TDE de R$ 165.' },
-    { key: 'dev', cls: 'bd-dev', title: 'Com devolução', desc: 'Múltiplos CT-e com retorno assinalado (ida + volta).' },
+    { key: 'min', cls: 'bd-min', title: 'Acima do esperado', desc: '1 CT-e acima de 6% + impostos, e o pago não é o frete mínimo da UF nem a TDE de R$ 165. Ex.: aéreo, cobrança fora do contrato — podes marcar OK se for válido.' },
+    { key: 'dev', cls: 'bd-dev', title: 'Com devolução', desc: 'Retorno assinalado. Com responsabilidade Delta o excedente sai da diferença e fica em adicionais válidos.' },
     { key: 'flag', cls: 'bd-flag', title: '⚠️ Sem devolução — investigar', desc: 'Múltiplos CT-e sem devolução — cada um pode cobrar % sobre a NF inteira.' },
     { key: 'low', cls: 'bd-low', title: 'Abaixo do esperado', desc: '1 CT-e abaixo de 5,9% da NF depois de tirar os impostos — pagou menos que os 6% + 11,25%.' },
   ];
@@ -5793,6 +5958,12 @@ function exportQzDupWorkbook() {
 
 function overchargeNFs(list = currentNFs) {
   return (list || []).filter(x => x.overchargeFlag);
+}
+
+function freteMinBadge(x) {
+  if (!x?.freteMin) return '';
+  const uf = x.freteMinUf ? ' ' + x.freteMinUf : '';
+  return ` <span class="badge b-ok" title="Frete mínimo${uf} ${fmtMoney(x.freteMinBase)} — a mais ${fmtMoney(x.freteMinExtra)}, não entra no Δ">mín${uf}</span>`;
 }
 
 function overchargeBadge(x) {
@@ -6039,12 +6210,13 @@ function refreshDevExpBadges(nf) {
 
 function devExpTotals(list = devExplainNFs()) {
   const out = {};
-  NF_RESP_OPTIONS.forEach(o => { out[o.value] = { label: o.label, n: 0, pago: 0, excesso: 0 }; });
+  NF_RESP_OPTIONS.forEach(o => { out[o.value] = { label: o.label, n: 0, pago: 0, excesso: 0, valido: 0 }; });
   list.forEach(x => {
     const t = out[getNfResp(x.nf)?.resp || ''] || out[''];
     t.n++;
     t.pago += x.pago;
     t.excesso += x.diff;
+    t.valido += num(x.aceiteDevDelta);
   });
   return out;
 }
@@ -6055,7 +6227,7 @@ function devExplainKpiHtml() {
   const t = devExpTotals(list);
   return `<div class="kpi flag qz-kpi-filter" id="fte-devExpKpi" data-cte-goto="devexp" role="button" tabindex="0" title="Ver devoluções por explicar e indicar responsabilidade">
     <div class="label">Devolução — por explicar ↩</div><div class="value">${t[''].n} / ${list.length}</div>
-    <div class="sub">Unilog ${t.Unilog.n} · ${fmtMoney(t.Unilog.excesso)} · Delta ${t.Delta.n} · ${fmtMoney(t.Delta.excesso)}</div></div>`;
+    <div class="sub">Unilog ${t.Unilog.n} · ${fmtMoney(t.Unilog.excesso)} no Δ · Delta ${t.Delta.n} · ${fmtMoney(t.Delta.valido)} válido</div></div>`;
 }
 
 function updateDevExpKpi() {
@@ -6080,10 +6252,10 @@ function renderDevExpSummary() {
   if (!el) return;
   const t = devExpTotals();
   el.innerHTML = `<table class="cte-detail-table" style="max-width:520px"><thead><tr>
-      <th>Responsabilidade</th><th class="right">NF</th><th class="right">Total pago</th><th class="right">Excesso vs 6%</th>
+      <th>Responsabilidade</th><th class="right">NF</th><th class="right">Total pago</th><th class="right">Não esperado</th><th class="right">Válido</th>
     </tr></thead><tbody>${['Unilog', 'Delta', ''].map(k => `<tr>
-      <td>${t[k].label}${k === 'Unilog' ? ' <span class="muted">(a reclamar)</span>' : ''}</td>
-      <td class="right">${t[k].n}</td><td class="right">${fmtMoney(t[k].pago)}</td><td class="right">${fmtMoney(t[k].excesso)}</td>
+      <td>${t[k].label}${k === 'Unilog' ? ' <span class="muted">(a reclamar)</span>' : ''}${k === 'Delta' ? ' <span class="muted">(fora do Δ)</span>' : ''}</td>
+      <td class="right">${t[k].n}</td><td class="right">${fmtMoney(t[k].pago)}</td><td class="right">${fmtMoney(t[k].excesso)}</td><td class="right">${fmtMoney(t[k].valido)}</td>
     </tr>`).join('')}</tbody></table>`;
 }
 
@@ -6095,12 +6267,364 @@ function updateDevExpCount() {
   el.textContent = list.length ? `${list.length} NF · ${open} por definir` : 'Nenhuma';
 }
 
+// ── Validação manual do custo adicional (OK / KO) — debounced autosave ──
+const NF_OK_SLOT = 'fretes_nf_validacao';
+const NF_OK_SAVE_DELAY_MS = 1000;
+/** co → { nfKey: { nf, verdict: ''|'ok'|'ko', ok, nota, updatedAt } } */
+const nfOkByCo = {};
+const nfOkLoaded = new Set();
+const nfOkDirty = {};
+let nfOkTimer = null;
+let nfOkSaving = null;
+let nfOkStatusTimer = null;
+let unilogClaimSort = { col: 'diff', dir: -1 };
+let unilogClaimFilter = 'all'; // all | ko | pend
+
+function decodeNfOkRec(rec) {
+  if (!rec?.file_data) return {};
+  try {
+    return JSON.parse(new TextDecoder().decode(base64ToArrayBuffer(rec.file_data)))?.entries || {};
+  } catch (err) {
+    console.warn('[fretes] validação custo parse', err);
+    return {};
+  }
+}
+
+function nfVerdictOf(entry) {
+  if (!entry) return '';
+  if (entry.verdict === 'ok' || entry.verdict === 'ko') return entry.verdict;
+  if (entry.ok) return 'ok';
+  return '';
+}
+
+function nfVerdictLabel(v) {
+  if (v === 'ok') return 'OK';
+  if (v === 'ko') return 'KO';
+  return 'Por validar';
+}
+
+function normalizeNfOkEntry(e, nf) {
+  const verdict = nfVerdictOf(e);
+  return {
+    nf: String(nf || e?.nf || ''),
+    verdict,
+    ok: verdict === 'ok',
+    nota: e?.nota || '',
+    updatedAt: e?.updatedAt || new Date().toISOString()
+  };
+}
+
+async function loadNfOk(co = fteCompany()) {
+  try {
+    const remote = decodeNfOkRec(await fetchExcelRecForCompany(co, NF_OK_SLOT, true));
+    Object.keys(remote).forEach(k => { remote[k] = normalizeNfOkEntry(remote[k], remote[k]?.nf || k); });
+    const local = nfOkByCo[co] || {};
+    (nfOkDirty[co] || new Set()).forEach(k => { if (local[k]) remote[k] = local[k]; });
+    nfOkByCo[co] = remote;
+    nfOkLoaded.add(co);
+  } catch (err) {
+    console.warn('[fretes] load validação custo', co, err);
+    if (!nfOkByCo[co]) nfOkByCo[co] = {};
+  }
+  return nfOkByCo[co];
+}
+
+function getNfOk(nf, co = fteCompany()) {
+  return nfOkByCo[co]?.[normNFKey(nf)] || null;
+}
+
+function setNfOkStatus(msg, ok) {
+  document.querySelectorAll('.fte-ok-status').forEach(el => {
+    el.textContent = msg;
+    el.style.color = ok === false ? '#b3261e' : 'var(--muted)';
+  });
+  clearTimeout(nfOkStatusTimer);
+  if (ok) nfOkStatusTimer = setTimeout(() => setNfOkStatus('', null), 2500);
+}
+
+function setNfOk(nf, patch) {
+  const co = fteCompany();
+  const k = normNFKey(nf);
+  if (!k) return;
+  const map = nfOkByCo[co] || (nfOkByCo[co] = {});
+  const cur = normalizeNfOkEntry(map[k] || { nf: String(nf), verdict: '', nota: '' }, nf);
+  const next = { ...cur, ...patch, nf: String(nf), updatedAt: new Date().toISOString() };
+  if ('verdict' in patch) {
+    next.verdict = patch.verdict === 'ok' || patch.verdict === 'ko' ? patch.verdict : '';
+    next.ok = next.verdict === 'ok';
+  } else if ('ok' in patch && !('verdict' in patch)) {
+    next.verdict = patch.ok ? 'ok' : (cur.verdict === 'ko' ? 'ko' : '');
+    next.ok = next.verdict === 'ok';
+  }
+  map[k] = next;
+  (nfOkDirty[co] || (nfOkDirty[co] = new Set())).add(k);
+  setNfOkStatus('A guardar…', null);
+  clearTimeout(nfOkTimer);
+  nfOkTimer = setTimeout(() => { flushNfOk(); }, NF_OK_SAVE_DELAY_MS);
+}
+
+async function flushNfOk() {
+  clearTimeout(nfOkTimer);
+  nfOkTimer = null;
+  if (nfOkSaving) await nfOkSaving;
+  const cos = Object.keys(nfOkDirty).filter(co => nfOkDirty[co]?.size);
+  if (!cos.length) return true;
+  nfOkSaving = (async () => {
+    let ok = true;
+    for (const co of cos) {
+      const keys = [...nfOkDirty[co]];
+      nfOkDirty[co] = new Set();
+      try {
+        const entries = decodeNfOkRec(await fetchExcelRecForCompany(co, NF_OK_SLOT, true));
+        Object.keys(entries).forEach(k => { entries[k] = normalizeNfOkEntry(entries[k], entries[k]?.nf || k); });
+        const local = nfOkByCo[co] || {};
+        keys.forEach(k => {
+          const e = local[k] ? normalizeNfOkEntry(local[k], local[k].nf) : null;
+          if (!e || (!nfVerdictOf(e) && !String(e.nota || '').trim())) delete entries[k];
+          else entries[k] = e;
+        });
+        const json = JSON.stringify({ version: 2, company: co, updatedAt: new Date().toISOString(), entries });
+        const n = Object.keys(entries).length;
+        await upsertExcelB64ForCompany(co, NF_OK_SLOT, `validacao_custo_${n}_nf.json`,
+          arrayBufferToBase64(new TextEncoder().encode(json).buffer));
+        const next = { ...entries };
+        nfOkDirty[co].forEach(k => { if (local[k]) next[k] = local[k]; });
+        nfOkByCo[co] = next;
+        nfOkLoaded.add(co);
+        console.log('[fretes] validação custo guardada', co, NF_OK_SLOT, 'entries', n, 'changed', keys.length);
+      } catch (err) {
+        ok = false;
+        keys.forEach(k => nfOkDirty[co].add(k));
+        console.error('[fretes] guardar validação custo', co, err);
+      }
+    }
+    setNfOkStatus(ok ? 'Guardado ✓' : 'Erro ao guardar — nova tentativa em 5 s', ok);
+    if (!ok) nfOkTimer = setTimeout(() => { flushNfOk(); }, 5000);
+    return ok;
+  })();
+  try { return await nfOkSaving; } finally { nfOkSaving = null; }
+}
+
+function custoOkBadge(x) {
+  if (x?.custoOk) {
+    const nota = getNfOk(x.nf)?.nota || '';
+    return ` <span class="badge b-ok" title="${fteEscAttr(nota ? 'OK: ' + nota : 'Custo válido — fora do não esperado')}">OK</span>`;
+  }
+  if (x?.custoKo) {
+    const nota = getNfOk(x.nf)?.nota || '';
+    return ` <span class="badge b-flag" title="${fteEscAttr(nota ? 'KO: ' + nota : 'KO — a enviar à Unilog')}">KO</span>`;
+  }
+  return '';
+}
+
+function nfVerdictCellsHtml(nf, verdict) {
+  const v = verdict || nfVerdictOf(getNfOk(nf));
+  return `<td class="nf-verdict-cell"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(nf)}" data-verdict="ok"${v === 'ok' ? ' checked' : ''} title="OK — custo válido"></td>
+    <td class="nf-verdict-cell"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(nf)}" data-verdict="ko"${v === 'ko' ? ' checked' : ''} title="KO — a reclamar Unilog"></td>`;
+}
+
+function onNfOkEdited(nf, refresh) {
+  const x = currentNFs.find(n => String(n.nf) === String(nf));
+  if (x) settleAceite(x);
+  updateUnilogClaimTabCount();
+  updateUnilogClaimKpi();
+  if (refresh) {
+    refreshCostView(nf);
+    if (activeCteSub === 'unilog') renderUnilogClaimPanel();
+    return;
+  }
+  const p = document.querySelector('.detail-row .nf-ok-motivo');
+  if (p && x) p.innerHTML = `<strong>Análise:</strong> ${x.motivo}`;
+}
+
+function bindNfOkInputs(root) {
+  if (!root) return;
+  root.querySelectorAll('.nf-ok-chk').forEach(chk => {
+    chk.addEventListener('click', e => e.stopPropagation());
+    chk.addEventListener('change', () => {
+      const wanted = chk.dataset.verdict || 'ok';
+      const next = chk.checked ? wanted : '';
+      setNfOk(chk.dataset.nf, { verdict: next });
+      onNfOkEdited(chk.dataset.nf, true);
+    });
+  });
+  root.querySelectorAll('.nf-ok-nota').forEach(inp => {
+    inp.addEventListener('click', e => e.stopPropagation());
+    inp.addEventListener('input', () => {
+      setNfOk(inp.dataset.nf, { nota: inp.value });
+      onNfOkEdited(inp.dataset.nf, false);
+    });
+  });
+}
+
+/** NFs com custo não esperado ainda por aceitar (não OK) — base da lista a enviar à Unilog. */
+function unilogClaimNFs(list = currentNFs) {
+  return (list || []).filter(x => num(x.diff) > 0.5 && !x.custoOk);
+}
+
+function unilogClaimTotals(list = unilogClaimNFs()) {
+  let ko = 0, pend = 0, koAmt = 0, pendAmt = 0;
+  list.forEach(x => {
+    if (x.custoKo) { ko++; koAmt += num(x.diff); }
+    else { pend++; pendAmt += num(x.diff); }
+  });
+  return { n: list.length, ko, pend, koAmt, pendAmt, amt: koAmt + pendAmt };
+}
+
+function unilogClaimKpiHtml() {
+  const t = unilogClaimTotals();
+  if (!t.n) return '';
+  return `<div class="kpi flag qz-kpi-filter" id="fte-unilogClaimKpi" data-cte-goto="unilog" role="button" tabindex="0" title="Lista de custos não validados pela Delta — a enviar / reclamar à Unilog">
+    <div class="label">A enviar Unilog ✉</div><div class="value">${t.ko} KO</div>
+    <div class="sub">${fmtMoney(t.koAmt)} · por validar ${t.pend} · ${fmtMoney(t.pendAmt)}</div></div>`;
+}
+
+function updateUnilogClaimKpi() {
+  const el = document.getElementById('fte-unilogClaimKpi');
+  const html = unilogClaimKpiHtml();
+  if (!el && !html) return;
+  if (!html) { el?.remove(); return; }
+  if (el) {
+    el.outerHTML = html;
+  } else if ($('kpis')) {
+    $('kpis').insertAdjacentHTML('beforeend', html);
+  }
+  document.getElementById('fte-unilogClaimKpi')?.addEventListener('click', () => switchCteSub('unilog'));
+}
+
+function updateUnilogClaimTabCount() {
+  const el = $('unilogClaimTabCount');
+  if (!el) return;
+  const t = unilogClaimTotals();
+  el.textContent = t.n ? `(${t.ko}/${t.n})` : '';
+}
+
+const UNILOG_CLAIM_COLUMNS = [
+  { key: 'nf', label: 'Nota Fiscal', type: 'string' },
+  { key: 'dtNF', label: 'Data NF', type: 'date' },
+  { key: 'cliente', label: 'Cliente', type: 'string' },
+  { key: 'transportador', label: 'Transportador', type: 'string' },
+  { key: 'modalidade', label: 'Modal.', type: 'string' },
+  { key: 'pago', label: 'Pago', type: 'number', right: true },
+  { key: 'esperado', label: 'Esperado', type: 'number', right: true },
+  { key: 'diff', label: 'Não esperado', type: 'number', right: true },
+  { key: 'verdictLabel', label: 'Validação', type: 'string' },
+  { key: 'nota', label: 'Observação', type: 'string' },
+  { key: 'custoOk', label: 'OK', type: 'number', right: true },
+  { key: 'custoKo', label: 'KO', type: 'number', right: true }
+];
+
+function unilogClaimRowData(x) {
+  const e = getNfOk(x.nf);
+  const v = nfVerdictOf(e);
+  return {
+    x, nf: x.nf, dtNF: x.dtNF, cliente: x.cliente || '', transportador: x.transportador || '',
+    modalidade: x.modalidade || '', pago: x.pago, esperado: x.esperado, diff: x.diff,
+    verdict: v, verdictLabel: nfVerdictLabel(v), nota: e?.nota || '',
+    custoOk: x.custoOk || 0, custoKo: x.custoKo || 0
+  };
+}
+
+function renderUnilogClaimPanel() {
+  const body = $('unilogClaimTableBody');
+  if (!body) return;
+  const co = fteCompany();
+  if (!nfOkLoaded.has(co)) {
+    loadNfOk(co).then(() => {
+      if (fteCompany() !== co) return;
+      (currentNFs || []).forEach(settleAceite);
+      currentSummary = computeSummary(currentNFs, currentSummary?.fileName || '');
+      renderUnilogClaimPanel();
+      updateUnilogClaimKpi();
+      updateUnilogClaimTabCount();
+      if ($('kpis')) renderAll();
+    });
+  }
+  renderSortableHead('unilogClaimTableHead', UNILOG_CLAIM_COLUMNS, unilogClaimSort, renderUnilogClaimPanel);
+  let list = unilogClaimNFs();
+  if (unilogClaimFilter === 'ko') list = list.filter(x => x.custoKo);
+  else if (unilogClaimFilter === 'pend') list = list.filter(x => !x.custoKo);
+  const rows = sortRows(list.map(unilogClaimRowData), UNILOG_CLAIM_COLUMNS, unilogClaimSort);
+  const t = unilogClaimTotals();
+  const countEl = $('unilogClaimCount');
+  if (countEl) countEl.textContent = `${t.ko} KO · ${t.pend} por validar · ${fmtMoney(t.amt)}`;
+  document.querySelectorAll('[data-unilog-filter]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.unilogFilter === unilogClaimFilter);
+  });
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="${UNILOG_CLAIM_COLUMNS.length}" class="empty">Nada a enviar — sem custos não esperados por validar/KO.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(r => `<tr class="row-clickable" data-nf="${fteEscAttr(r.nf)}">
+    <td>${r.nf}${custoOkBadge(r.x)}</td>
+    <td>${fmtDate(r.dtNF)}</td>
+    <td>${r.cliente || '-'}</td>
+    <td>${r.transportador || '-'}</td>
+    <td>${r.modalidade || '-'}</td>
+    <td class="right">${fmtMoney(r.pago)}</td>
+    <td class="right">${fmtMoney(r.esperado)}</td>
+    <td class="right" style="color:#b3261e">${fmtMoney(r.diff)}</td>
+    <td>${r.verdictLabel}</td>
+    <td><input type="text" class="nf-ok-nota" data-nf="${fteEscAttr(r.nf)}" value="${fteEscAttr(r.nota)}" placeholder="Motivo…"></td>
+    ${nfVerdictCellsHtml(r.nf, r.verdict)}
+  </tr>`).join('');
+  bindNfOkInputs(body);
+  body.querySelectorAll('tr.row-clickable').forEach(tr => {
+    tr.addEventListener('click', e => {
+      if (e.target.closest('input,label,button,select,textarea')) return;
+      $('searchNF').value = tr.dataset.nf;
+      switchCteSub('detalhe');
+      renderTable();
+      $('nfTable')?.scrollIntoView({ behavior: 'smooth' });
+    });
+  });
+}
+
+function exportUnilogClaimWorkbook() {
+  let list = unilogClaimNFs().slice();
+  if (unilogClaimFilter === 'ko') list = list.filter(x => x.custoKo);
+  else if (unilogClaimFilter === 'pend') list = list.filter(x => !x.custoKo);
+  list.sort((a, b) => b.diff - a.diff);
+  if (!list.length) { fteToast('Sem NFs para exportar nesta vista.'); return; }
+  const rows = list.map(x => {
+    const e = getNfOk(x.nf);
+    return {
+      'Nota Fiscal': x.nf,
+      'Data NF': x.dtNF ? new Date(x.dtNF) : '',
+      'Cliente': x.cliente || '',
+      'Transportador': x.transportador || '',
+      'Modalidade': x.modalidade || '',
+      'Pago': x.pago,
+      'Esperado (6%+imp.)': x.esperado,
+      'Não esperado': x.diff,
+      'Validação': nfVerdictLabel(nfVerdictOf(e)),
+      'Observação': e?.nota || '',
+      'Estado NF': (statusMeta[x.status] || {}).label || x.status,
+      'Motivo': x.motivo || ''
+    };
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'A enviar Unilog');
+  downloadWorkbook(wb, `Delta_a_enviar_Unilog_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  fteToast(`${list.length} NF exportadas (a enviar Unilog).`);
+}
+
+function refreshCostView(reopenNf) {
+  if (typeof currentNFs === 'undefined' || !currentNFs.length) return;
+  currentSummary = computeSummary(currentNFs, currentSummary?.fileName || '');
+  renderAll();
+  if (reopenNf && typeof reopenNfDetail === 'function') reopenNfDetail(reopenNf);
+}
+
 function onNfRespEdited(nf) {
+  const x = currentNFs.find(n => String(n.nf) === String(nf));
+  if (x) settleAceite(x);
   updateDevExpCount();
   renderDevExpSummary();
   updateDevExpKpi();
   updateDevExpTabCount();
   refreshDevExpBadges(nf);
+  refreshCostView(nf);
 }
 
 function nfRespSelectHtml(nf, resp) {
@@ -6135,7 +6659,8 @@ const DEV_EXP_COLUMNS = [
   { key: 'nCte', label: 'Qtd CT-e', type: 'number', right: true },
   { key: 'pago', label: 'Total pago', type: 'number', right: true },
   { key: 'esperado', label: 'Esperado (6%+imp.)', type: 'number', right: true },
-  { key: 'diff', label: 'Excesso', type: 'number', right: true, title: 'Pago − 6% da NF' },
+  { key: 'aceiteDevDelta', label: 'Válido', type: 'number', right: true, title: 'Excedente com responsabilidade Delta — fora da diferença' },
+  { key: 'diff', label: 'Não esperado', type: 'number', right: true, title: 'Pago − esperado − adicionais válidos' },
   { key: 'respLabel', label: 'Responsabilidade', type: 'string' },
   { key: 'nota', label: 'Nota', type: 'string' }
 ];
@@ -6145,7 +6670,7 @@ function devExpRowData(x) {
   return {
     x, nf: x.nf, dtNF: x.dtNF, cliente: x.cliente || '', transportador: x.transportador || '',
     ctesTxt: (x.ctes || []).map(c => `${c.numCte || '-'}: ${fmtMoney(num(c.pago))}${c.devolucao ? ' (dev.)' : ''}`).join(' · '),
-    nCte: x.nCte, pago: x.pago, esperado: x.esperado, diff: x.diff,
+    nCte: x.nCte, pago: x.pago, esperado: x.esperado, diff: x.diff, aceiteDevDelta: num(x.aceiteDevDelta),
     resp: e?.resp || '', respLabel: nfRespLabel(e?.resp), nota: e?.nota || ''
   };
 }
@@ -6154,8 +6679,18 @@ function renderDevExplainPanel() {
   const body = $('devExpTableBody');
   if (!body) return;
   const co = fteCompany();
-  if (!nfRespLoaded.has(co)) {
-    loadNfResp(co).then(() => { if (fteCompany() === co) { renderDevExplainPanel(); updateDevExpKpi(); updateDevExpTabCount(); } });
+  if (!nfRespLoaded.has(co) || !nfOkLoaded.has(co)) {
+    Promise.all([loadNfResp(co), loadNfOk(co)]).then(() => {
+      if (fteCompany() !== co) return;
+      if (typeof currentNFs !== 'undefined' && currentNFs.length) {
+        currentNFs.forEach(settleAceite);
+        currentSummary = computeSummary(currentNFs, currentSummary?.fileName || '');
+      }
+      renderDevExplainPanel();
+      updateDevExpKpi();
+      updateDevExpTabCount();
+      if ($('kpis')) renderAll();
+    });
   }
   renderSortableHead('devExpTableHead', DEV_EXP_COLUMNS, devExpSort, renderDevExplainPanel);
   const rows = sortRows(devExplainNFs().map(devExpRowData), DEV_EXP_COLUMNS, devExpSort);
@@ -6292,7 +6827,7 @@ function renderAnomaliesPanel() {
 const CATEGORY_META = {
   ok: { title: 'Conforme (6%+imp.)', cls: 'b-ok' },
   fix165: { title: 'Sobretaxa fixa (~R$ 165)', cls: 'b-fix165' },
-  min: { title: 'Tarifa mínima (provável)', cls: 'b-min' },
+  min: { title: 'Acima do esperado', cls: 'b-min' },
   dev: { title: 'Com devolução', cls: 'b-dev' },
   flag: { title: '⚠️ Sem devolução — investigar', cls: 'b-flag' },
   low: { title: 'Abaixo do esperado', cls: 'b-low' }
@@ -6336,8 +6871,10 @@ function renderSubPanels() {
       <td class="right">${fmtValorDiff(x.valorDiff, x.sapValorMismatch)}</td>
       <td class="right">${fmtMoney(x.pago)}</td>
       <td class="right">${fmtMoney(x.esperado)}</td>
+      <td class="right">${fmtMoney(x.aceite || 0)}</td>
       <td class="right" style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)}</td>
       <td class="right">${fmtPct(x.pct)}</td>
+      ${nfVerdictCellsHtml(x.nf)}
     </tr>`;
   }).join('');
 
@@ -6354,7 +6891,7 @@ function renderSubPanels() {
         <div class="tbl-wrap" style="max-height:360px;border:none;border-radius:0;">
           <table>
             <thead><tr id="subTableHead"></tr></thead>
-            <tbody>${rows || '<tr><td colspan="12" class="empty">Sem NFs nesta categoria.</td></tr>'}</tbody>
+            <tbody>${rows || `<tr><td colspan="${SUB_COLUMNS.length}" class="empty">Sem NFs nesta categoria.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -6362,6 +6899,7 @@ function renderSubPanels() {
 
   renderSortableHead('subTableHead', SUB_COLUMNS, subTableSort, () => renderSubPanels());
 
+  bindNfOkInputs(host);
   host.querySelectorAll('tr.row-clickable').forEach(tr => {
     tr.addEventListener('click', () => {
       $('searchNF').value = tr.dataset.nf;
@@ -6383,7 +6921,7 @@ function renderSubPanels() {
 const statusMeta = {
   ok: { cls: 'b-ok', label: 'Conforme' },
   fix165: { cls: 'b-fix165', label: 'Sobretaxa R$165' },
-  min: { cls: 'b-min', label: 'Tarifa mínima' },
+  min: { cls: 'b-min', label: 'Acima do esperado' },
   dev: { cls: 'b-dev', label: 'Com devolução' },
   flag: { cls: 'b-flag', label: '⚠️ Investigar' },
   low: { cls: 'b-low', label: 'Abaixo' }
@@ -6415,7 +6953,7 @@ function renderTable() {
       + (x.sapValorMismatch ? ' nf-val-mismatch' : '')
       + (x.sapMissing ? ' nf-sap-missing' : '');
     parts.push(`<tr class="${cls}" data-nf-i="${i}">
-      <td>${x.nf}${qzDupBadge(x)}${qzForaBadge(x)}${overchargeBadge(x)}${devExpBadge(x)}</td>
+      <td>${x.nf}${qzDupBadge(x)}${qzForaBadge(x)}${freteMinBadge(x)}${overchargeBadge(x)}${devExpBadge(x)}${custoOkBadge(x)}</td>
       <td>${fmtDate(x.dtNF)}</td>
       <td>${x.cliente || '-'}</td>
       <td>${x.transportador}</td>
@@ -6426,14 +6964,17 @@ function renderTable() {
       <td class="right">${x.nCte > 1 ? `<strong>${x.nCte}</strong>` : x.nCte}</td>
       <td class="right">${fmtMoney(x.pago)}</td>
       <td class="right">${fmtMoney(x.esperado)}</td>
+      <td class="right">${fmtMoney(x.aceite || 0)}</td>
       <td class="right" style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)}</td>
       <td class="right">${fmtPct(x.pct)}</td>
       <td><span class="badge ${meta.cls}">${meta.label}</span></td>
+      ${nfVerdictCellsHtml(x.nf)}
     </tr>`);
   }
   body.innerHTML = parts.length
     ? parts.join('')
     : `<tr><td colspan="${nfColCount()}" class="empty">Sem resultados para este filtro.</td></tr>`;
+  bindNfOkInputs(body);
   body.querySelectorAll('tr.row-clickable').forEach(tr => {
     const i = parseInt(tr.getAttribute('data-nf-i'), 10);
     const x = display[i];
@@ -6484,9 +7025,10 @@ function toggleDetail(tr, x) {
     </tr>`;
   }).join('');
   const valHead = multi ? '<th>Validação</th>' : '';
+  const costLine = `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">Esperado ${fmtMoney(x.esperado)} · Válido ${fmtMoney(x.aceite || 0)}${x.aceite > 0.005 ? ` (mín ${fmtMoney(x.aceiteMin || 0)} · TDE ${fmtMoney(x.aceiteTde || 0)} · dev. Delta ${fmtMoney(x.aceiteDevDelta || 0)} · validado ${fmtMoney(x.aceiteManual || 0)})` : ''} · Não esperado <span style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)}</span></p>`;
   const summaryExtra = x.nCte === 1
-    ? `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">Esperado 6% + impostos 11,25%${x.tde ? ' + TDE R$ 165' : ''}: ${fmtMoney(x.esperado)} · Desvio: <span style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)} (${fmtPp(x.pct / CTE_TAX_GROSSUP - CTE_PCT_TARGET)})</span></p>`
-    : `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">${x.nCte} CT-e · Total pago ${fmtMoney(x.pago)} (${fmtPct(x.pct)} da NF) · Validar ou rejeitar cada CT-e individualmente.</p>`;
+    ? costLine
+    : `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">${x.nCte} CT-e · Total pago ${fmtMoney(x.pago)} (${fmtPct(x.pct)} da NF).</p>${costLine}`;
   const sapBlock = x.sapMissing
     ? `<p style="margin:0 0 8px;font-size:11px;color:#b3261e;">
       <strong>Anomalia SAP:</strong> ${x.sapAnomalyType || SAP_ANOMALY_TYPE} — ${x.sapAnomalyReason || buildSapMissingReason(x)}
@@ -6494,6 +7036,13 @@ function toggleDetail(tr, x) {
     : (x.sapFound ? `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">
     <strong>SAP:</strong> ${fmtDate(x.dtNF)} · ${x.cliente || '-'} · Unilog ${fmtMoney(x.valorUnilog ?? x.valorNF)} vs SAP ${fmtMoney(x.valorSAP)}${x.sapValorMismatch ? ` — <span style="color:#b3261e;font-weight:600">Δ relevante ${fmtMoney(x.valorDiff)}</span>` : (x.valorDiff != null && Math.abs(num(x.valorDiff)) > SAP_VALOR_NEAR_EPS ? ` (Δ ${fmtMoney(x.valorDiff)})` : ' — valores alinhados')}
   </p>` : '');
+  const okEntry = getNfOk(x.nf);
+  const verdict = nfVerdictOf(okEntry);
+  const okBlock = `<p class="nf-ok-edit" style="margin:0 0 8px;font-size:11px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+      <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ok"${verdict === 'ok' ? ' checked' : ''}> OK</label>
+      <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ko"${verdict === 'ko' ? ' checked' : ''}> KO</label>
+      <input type="text" class="nf-ok-nota" data-nf="${fteEscAttr(x.nf)}" value="${fteEscAttr(okEntry?.nota || '')}" placeholder="Ex.: carga aérea / a reclamar">
+      <span class="fte-ok-status muted"></span></p>`;
   const respEntry = x.temDevolucao ? getNfResp(x.nf) : null;
   const respBlock = x.temDevolucao
     ? `<p class="nf-resp-edit" style="margin:0 0 8px;font-size:11px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -6501,7 +7050,8 @@ function toggleDetail(tr, x) {
       ${nfRespNotaHtml(x.nf, respEntry?.nota)} <span class="fte-resp-status muted"></span></p>`
     : '';
   dr.innerHTML = `<td colspan="${nfColCount()}"><div class="detail-inner">
-    <p style="margin:0 0 6px;"><strong>Análise:</strong> ${x.motivo}</p>
+    <p class="nf-ok-motivo" style="margin:0 0 6px;"><strong>Análise:</strong> ${x.motivo}</p>
+    ${okBlock}
     ${respBlock}
     ${sapBlock}
     ${summaryExtra}
@@ -6511,6 +7061,7 @@ function toggleDetail(tr, x) {
   </div></td>`;
   tr.parentNode.insertBefore(dr, tr.nextSibling);
   bindNfRespInputs(dr);
+  bindNfOkInputs(dr);
   if (multi) {
     dr.querySelectorAll('.cte-val-btn').forEach(btn => {
       btn.addEventListener('click', e => {
@@ -6854,6 +7405,7 @@ async function _loadSavedFretesFilesImpl(silent = false) {
   await fteYield('A restaurar quinzenais…');
   const qzLoaded = await loadSavedQuinzenalPack(silent, meta, { deferCompare: true, skipRender: true });
   await loadNfResp(co);
+  await loadNfOk(co);
   if (qzLoaded) console.log('[fretes] restore quinzenal', co, quinzenalPack?.files?.length || 0, 'files');
   // Free QZ base64 slot from meta after parse
   if (meta[fteQuinzenalSlot()]) meta[fteQuinzenalSlot()].file_data = null;
@@ -7055,7 +7607,8 @@ const QZ_B2B_ALIASES = {
   modalidade: ['modalidade', 'modal', 'mod'],
   tipoOp: ['tipo operacao', 'tipo operação', 'tipo op', 'operacao'],
   peso: ['peso', 'peso kg', 'peso (kg)'],
-  destinatario: ['destinatario', 'destinatário']
+  destinatario: ['destinatario', 'destinatário'],
+  ufEntrega: ['uf entrega nf', 'uf entrega cte', 'uf destino', 'uf destinatario', 'uf dest']
 };
 
 const QZ_B2C_ALIASES = {
@@ -7444,7 +7997,8 @@ function normalizeQzB2BRow(row) {
     modalidade: findQzField(row, 'modalidade', QZ_B2B_ALIASES),
     tipoOp: findQzField(row, 'tipoOp', QZ_B2B_ALIASES),
     peso: findQzField(row, 'peso', QZ_B2B_ALIASES),
-    destinatario: findQzField(row, 'destinatario', QZ_B2B_ALIASES)
+    destinatario: findQzField(row, 'destinatario', QZ_B2B_ALIASES),
+    uf: normUf(findQzField(row, 'ufEntrega', QZ_B2B_ALIASES))
   };
 }
 
@@ -7725,7 +8279,7 @@ function aggregateQzB2BRows(rows, fileMeta) {
       byNf[key] = {
         nf: String(r.nf).trim(), nfKey: key, valorNF: 0, pago: 0, nCteSet: new Set(),
         transportador: r.transportador || '', destinatario: r.destinatario || '',
-        modalidade: r.modalidade || '',
+        modalidade: r.modalidade || '', uf: normUf(r.uf),
         temDevolucao: false, ctes: [], dtNF: null, dtNFQz: null,
         mesKey: fileMeta.mesKey || mesKeyFromQuinzenaKey(fileMeta.quinzenaKey),
         mesLabel: fileMeta.mesLabel || (fileMeta.mesKey ? fmtMesLabel(fileMeta.mesKey) : ''),
@@ -7756,8 +8310,10 @@ function aggregateQzB2BRows(rows, fileMeta) {
       pago: pagoLine,
       devolucao: isDev,
       tipoOp: r.tipoOp || '',
-      peso: num(r.peso)
+      peso: num(r.peso),
+      uf: normUf(r.uf) || g.uf || ''
     });
+    if (!g.uf && r.uf) g.uf = normUf(r.uf);
     if (isDev) g.temDevolucao = true;
   });
   return Object.values(byNf).map(g => {
@@ -7815,6 +8371,7 @@ function expandQzB2bToCteLines(b2bRows) {
           devolucao: c.devolucao ? 'sim' : 'nao',
           tipoOp: c.tipoOp || '',
           peso: num(c.peso),
+          uf: normUf(c.uf) || normUf(nf.uf),
           mesKey: qzMesKey,
           mesLabel: qzMesLabel,
           qzMesKey,
@@ -7842,6 +8399,7 @@ function expandQzB2bToCteLines(b2bRows) {
       devolucao: nf.temDevolucao ? 'sim' : 'nao',
       tipoOp: '',
       peso: 0,
+      uf: normUf(nf.uf),
       mesKey: qzMesKey,
       mesLabel: qzMesLabel,
       qzMesKey
@@ -9590,11 +10148,18 @@ function initFretes() {
   $('exportQzDupBtn')?.addEventListener('click', () => exportQzDupWorkbook());
   $('exportOverchargeBtn')?.addEventListener('click', () => exportOverchargeWorkbook());
   $('exportDevExpBtn')?.addEventListener('click', () => exportDevExplainWorkbook());
+  $('exportUnilogClaimBtn')?.addEventListener('click', () => exportUnilogClaimWorkbook());
+  document.querySelectorAll('[data-unilog-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      unilogClaimFilter = btn.dataset.unilogFilter || 'all';
+      renderUnilogClaimPanel();
+    });
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushNfResp();
   });
 
-  ['filterStatus', 'filterTransp', 'filterMes', 'searchNF', 'filterValorDiff', 'filterSapMissing', 'filterQzDup', 'filterQzFora', 'filterOvercharge', 'filterDevExplain'].forEach(id => {
+  ['filterStatus', 'filterTransp', 'filterMes', 'searchNF', 'filterValorDiff', 'filterSapMissing', 'filterQzDup', 'filterQzFora', 'filterOvercharge', 'filterDevExplain', 'filterOneAbove', 'filterMultiAbove'].forEach(id => {
     const el = $(id);
     if (!el) return;
     el.addEventListener('input', () => {
