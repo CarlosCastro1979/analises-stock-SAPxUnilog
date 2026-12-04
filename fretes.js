@@ -4761,7 +4761,7 @@ function settleAceite(rec) {
     rec.devDelta = false;
   }
   const mark = getNfOk(rec.nf);
-  const verdict = nfVerdictOf(mark);
+  const verdict = effectiveVerdictForNf(rec.nf, rec.temDevolucao);
   rec.custoOk = verdict === 'ok' ? 1 : 0;
   rec.custoKo = verdict === 'ko' ? 1 : 0;
   const manual = rec.custoOk ? Math.max(0, raw - min - tde - devDelta) : 0;
@@ -6303,6 +6303,49 @@ function nfVerdictLabel(v) {
   return 'Por validar';
 }
 
+function verdictFromResp(resp) {
+  if (resp === 'Delta') return 'ok';
+  if (resp === 'Unilog') return 'ko';
+  return '';
+}
+
+function respFromVerdict(verdict) {
+  if (verdict === 'ok') return 'Delta';
+  if (verdict === 'ko') return 'Unilog';
+  return '';
+}
+
+/** Explicit OK/KO, or — for devoluções — Delta→OK e Unilog→KO. */
+function effectiveVerdictForNf(nf, temDevolucao) {
+  const v = nfVerdictOf(getNfOk(nf));
+  if (v) return v;
+  if (temDevolucao) return verdictFromResp(getNfResp(nf)?.resp);
+  return '';
+}
+
+let _syncingVerdictResp = false;
+
+/** Espelha responsabilidade da devolução nas caixas OK/KO (e grava). */
+function syncVerdictFromResp(nf) {
+  const x = (typeof currentNFs !== 'undefined' ? currentNFs : []).find(n => String(n.nf) === String(nf));
+  if (!x?.temDevolucao) return false;
+  const want = verdictFromResp(getNfResp(nf)?.resp);
+  if (nfVerdictOf(getNfOk(nf)) === want) return false;
+  _syncingVerdictResp = true;
+  try { setNfOk(nf, { verdict: want }); }
+  finally { _syncingVerdictResp = false; }
+  return true;
+}
+
+function syncAllDevRespVerdicts() {
+  if (typeof currentNFs === 'undefined' || !currentNFs.length) return;
+  let changed = false;
+  currentNFs.forEach(x => {
+    if (x.temDevolucao && syncVerdictFromResp(x.nf)) changed = true;
+  });
+  if (changed) currentNFs.forEach(settleAceite);
+}
+
 function normalizeNfOkEntry(e, nf) {
   const verdict = nfVerdictOf(e);
   return {
@@ -6418,8 +6461,9 @@ function custoOkBadge(x) {
 }
 
 function nfVerdictCellsHtml(nf, verdict) {
-  const v = verdict || nfVerdictOf(getNfOk(nf));
-  return `<td class="nf-verdict-cell"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(nf)}" data-verdict="ok"${v === 'ok' ? ' checked' : ''} title="OK — custo válido"></td>
+  const x = (typeof currentNFs !== 'undefined' ? currentNFs : []).find(n => String(n.nf) === String(nf));
+  const v = verdict || effectiveVerdictForNf(nf, x?.temDevolucao);
+  return `<td class="nf-verdict-cell"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(nf)}" data-verdict="ok"${v === 'ok' ? ' checked' : ''} title="OK — custo válido (devolução Delta)"></td>
     <td class="nf-verdict-cell"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(nf)}" data-verdict="ko"${v === 'ko' ? ' checked' : ''} title="KO — a reclamar Unilog"></td>`;
 }
 
@@ -6445,7 +6489,23 @@ function bindNfOkInputs(root) {
       const wanted = chk.dataset.verdict || 'ok';
       const next = chk.checked ? wanted : '';
       setNfOk(chk.dataset.nf, { verdict: next });
+      const x = currentNFs.find(n => String(n.nf) === String(chk.dataset.nf));
+      if (x?.temDevolucao && !_syncingVerdictResp) {
+        const wantResp = respFromVerdict(next);
+        if ((getNfResp(chk.dataset.nf)?.resp || '') !== wantResp) {
+          _syncingVerdictResp = true;
+          try { setNfResp(chk.dataset.nf, { resp: wantResp }); }
+          finally { _syncingVerdictResp = false; }
+        }
+      }
       onNfOkEdited(chk.dataset.nf, true);
+      if (x?.temDevolucao) {
+        updateDevExpCount();
+        renderDevExpSummary();
+        updateDevExpKpi();
+        updateDevExpTabCount();
+        refreshDevExpBadges(chk.dataset.nf);
+      }
     });
   });
   root.querySelectorAll('.nf-ok-nota').forEach(inp => {
@@ -6532,6 +6592,7 @@ function renderUnilogClaimPanel() {
   if (!nfOkLoaded.has(co)) {
     loadNfOk(co).then(() => {
       if (fteCompany() !== co) return;
+      syncAllDevRespVerdicts();
       (currentNFs || []).forEach(settleAceite);
       currentSummary = computeSummary(currentNFs, currentSummary?.fileName || '');
       renderUnilogClaimPanel();
@@ -6617,6 +6678,7 @@ function refreshCostView(reopenNf) {
 }
 
 function onNfRespEdited(nf) {
+  if (!_syncingVerdictResp) syncVerdictFromResp(nf);
   const x = currentNFs.find(n => String(n.nf) === String(nf));
   if (x) settleAceite(x);
   updateDevExpCount();
@@ -6624,6 +6686,8 @@ function onNfRespEdited(nf) {
   updateDevExpKpi();
   updateDevExpTabCount();
   refreshDevExpBadges(nf);
+  updateUnilogClaimTabCount();
+  updateUnilogClaimKpi();
   refreshCostView(nf);
 }
 
@@ -6683,6 +6747,7 @@ function renderDevExplainPanel() {
     Promise.all([loadNfResp(co), loadNfOk(co)]).then(() => {
       if (fteCompany() !== co) return;
       if (typeof currentNFs !== 'undefined' && currentNFs.length) {
+        syncAllDevRespVerdicts();
         currentNFs.forEach(settleAceite);
         currentSummary = computeSummary(currentNFs, currentSummary?.fileName || '');
       }
@@ -6890,7 +6955,7 @@ function renderSubPanels() {
         </div>
         <div class="tbl-wrap" style="max-height:360px;border:none;border-radius:0;">
           <table>
-            <thead><tr id="subTableHead"></tr></thead>
+            <thead><tr id="fte-subTableHead"></tr></thead>
             <tbody>${rows || `<tr><td colspan="${SUB_COLUMNS.length}" class="empty">Sem NFs nesta categoria.</td></tr>`}</tbody>
           </table>
         </div>
@@ -7037,11 +7102,11 @@ function toggleDetail(tr, x) {
     <strong>SAP:</strong> ${fmtDate(x.dtNF)} · ${x.cliente || '-'} · Unilog ${fmtMoney(x.valorUnilog ?? x.valorNF)} vs SAP ${fmtMoney(x.valorSAP)}${x.sapValorMismatch ? ` — <span style="color:#b3261e;font-weight:600">Δ relevante ${fmtMoney(x.valorDiff)}</span>` : (x.valorDiff != null && Math.abs(num(x.valorDiff)) > SAP_VALOR_NEAR_EPS ? ` (Δ ${fmtMoney(x.valorDiff)})` : ' — valores alinhados')}
   </p>` : '');
   const okEntry = getNfOk(x.nf);
-  const verdict = nfVerdictOf(okEntry);
+  const verdict = effectiveVerdictForNf(x.nf, x.temDevolucao);
   const okBlock = `<p class="nf-ok-edit" style="margin:0 0 8px;font-size:11px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-      <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ok"${verdict === 'ok' ? ' checked' : ''}> OK</label>
-      <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ko"${verdict === 'ko' ? ' checked' : ''}> KO</label>
-      <input type="text" class="nf-ok-nota" data-nf="${fteEscAttr(x.nf)}" value="${fteEscAttr(okEntry?.nota || '')}" placeholder="Ex.: carga aérea / a reclamar">
+      <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ok"${verdict === 'ok' ? ' checked' : ''}> OK${x.temDevolucao ? ' <span class="muted" style="font-weight:400">(Delta)</span>' : ''}</label>
+      <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ko"${verdict === 'ko' ? ' checked' : ''}> KO${x.temDevolucao ? ' <span class="muted" style="font-weight:400">(Unilog)</span>' : ''}</label>
+      <input type="text" class="nf-ok-nota" data-nf="${fteEscAttr(x.nf)}" value="${fteEscAttr(okEntry?.nota || '')}" placeholder="${x.temDevolucao ? 'Nota da devolução…' : 'Ex.: carga aérea / a reclamar'}">
       <span class="fte-ok-status muted"></span></p>`;
   const respEntry = x.temDevolucao ? getNfResp(x.nf) : null;
   const respBlock = x.temDevolucao
@@ -7545,6 +7610,10 @@ async function _loadSavedFretesFilesImpl(silent = false) {
 
   await fteYield('A calcular confrontos…');
   refreshQuinzenalCompare();
+  if (currentNFs.length) {
+    syncAllDevRespVerdicts();
+    currentSummary = computeSummary(currentNFs, currentSummary?.fileName || '');
+  }
   syncQzUploadZone();
   updateQzFileNote();
   updateFretesFileStatus(meta);

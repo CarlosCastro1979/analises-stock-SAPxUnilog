@@ -571,7 +571,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.127 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.128 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2083,7 +2083,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.127 — Resumo 1 vs multi CT-e:</strong> o «Não esperado» mostra quanto vem de 1 CT-e e quanto de múltiplos; KPIs clicáveis e filtros no detalhe.
+        <strong>Atualização v1.8.128 — Devolução = OK/KO:</strong> responsabilidade Delta marca OK; Unilog marca KO. As caixas espelham-se nos dois sentidos.
+        <br><strong>Atualização v1.8.127 — Resumo 1 vs multi CT-e:</strong> o «Não esperado» mostra quanto vem de 1 CT-e e quanto de múltiplos; KPIs clicáveis e filtros no detalhe.
         <br><strong>Atualização v1.8.126 — OK / KO:</strong> cada NF tem OK (custo válido) e KO (a reclamar Unilog). Aba «A enviar Unilog» lista o que a Delta ainda não aceitou, com export.
         <br><strong>Atualização v1.8.125 — Rótulo:</strong> o estado antigo «Tarifa mínima» passa a «Acima do esperado» (não é o frete mínimo da UF; frete mínimo real já sai como conforme).
         <br><strong>Atualização v1.8.124 — Validar custo:</strong> em cada NF há OK e uma observação (ex. carga aérea). Com OK, o excedente sai de «Não esperado» e entra em adicionais válidos. Grava sozinho.
@@ -10620,7 +10621,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.127', function () {
+  load('fretes.js', 'v=1.8.128', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.43', function () {
       load('total-brasil.js', 'v=1.0.0');
