@@ -571,7 +571,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.139 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.140 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2084,7 +2084,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.139 — CT-e inválidos Unilog (valor oficial):</strong> a aba <strong>NF não validadas e aprovadas pela Unilog</strong> usa o <strong>Total Fatura revisada</strong> da Unilog (pago sem imposto) por Nº CT-e — 81 CT-e, Σ R$ 136.503,76 s/ imp. / R$ 153.807,06 c/ imp. (× 1/0,8875). CT-e em falta no pack entram com o valor Unilog. Transferências (NF 4555…) ficam num bloco à parte, fora deste subtotal. Números OCR antigos (1699055, 88352, 88357, 92987, 97885) foram corrigidos para 1689055, 1689506, 88362, 88367, 92967 e 97886.
+        <strong>Atualização v1.8.140 — Menu Fretes + cobrança:</strong> a sub-aba em <strong>Fretes → Análise CT-e</strong> (a seguir a Anomalias SAP) chama-se exactamente <strong>NF não validadas e aprovadas pela Unilog</strong>. Os 81 CT-e saem de <em>todo</em> o pago de cobrança (Resumo, Não esperado, % custo, Possível cobrança a mais, Total Custo Unilog, A enviar Unilog, Total Brasil). KPI Unilog = R$ 136.503,76 s/ imp. / R$ 153.807,06 c/ imp. — as transferências 4555… ficam no bloco de baixo, não entram neste número.
+        <br><strong>Atualização v1.8.139 — CT-e inválidos Unilog (valor oficial):</strong> a aba <strong>NF não validadas e aprovadas pela Unilog</strong> usa o <strong>Total Fatura revisada</strong> da Unilog (pago sem imposto) por Nº CT-e — 81 CT-e, Σ R$ 136.503,76 s/ imp. / R$ 153.807,06 c/ imp. (× 1/0,8875). CT-e em falta no pack entram com o valor Unilog. Transferências (NF 4555…) ficam num bloco à parte, fora deste subtotal. Números OCR antigos (1699055, 88352, 88357, 92987, 97885) foram corrigidos para 1689055, 1689506, 88362, 88367, 92967 e 97886.
         <br><strong>Atualização v1.8.138 — Devoluções Delta OK:</strong> 6 CT-e de retorno (1696229, 321057, 321667, 321668, 322566, 322567) ficam com <strong>responsabilidade Delta</strong> = OK / custo válido (ajuste permanente, match por Nº CT-e). Entram em adicionais válidos / aceite / caixa Devolução Delta; saem de «Não esperado», «A enviar Unilog» e «Possível cobrança a mais». Não entram na lista de CT-e inválidos Unilog. CT-e extra da mesma NF não ficam automaticamente OK.
         <br><strong>Atualização v1.8.137 — Cobrança a mais sem CT-e inválidos:</strong> os 81 CT-e não validados pela Unilog saem de <strong>Possível cobrança a mais</strong> (lista, KPI, Excel, badge, filtro e contagens). A lista fica só com suspeitas ainda válidas; o pago/excesso usa só os CT-e que continuam na cobrança.
         <br><strong>Atualização v1.8.136 — NF não validadas Unilog:</strong> 81 CT-e classificados como inválidos pela Unilog saem da cobrança (valor c/ impostos 11,25%). A sub-aba passa a chamar-se <strong>NF não validadas e aprovadas pela Unilog</strong>; os montantes deixam de entrar no Resumo, «Não esperado», Total Custo Unilog e KPIs de cobrança.
@@ -10845,10 +10846,10 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.139', function () {
+  load('fretes.js', 'v=1.8.140', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.44', function () {
-      load('total-brasil.js', 'v=1.0.1');
+      load('total-brasil.js', 'v=1.0.2');
       load('insumos.js', 'v=1.0.2', bootApp, bootApp);
     }, function () {
       var e = document.getElementById('arm-initErr');

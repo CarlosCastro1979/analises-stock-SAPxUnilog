@@ -1,5 +1,5 @@
-// total-brasil.js v1.0.0 — Total Brasil (DFB + QB) em Cobranças UNILOG
-const TOTAL_BRASIL_JS_VERSION = '1.0.0';
+// total-brasil.js v1.0.2 — Fretes B2B via mergeQzB2BNf (CT-e inválidos Unilog fora da cobrança)
+const TOTAL_BRASIL_JS_VERSION = '1.0.2';
 
 const TB_COMPANIES = ['DFB', 'QB'];
 /** Unilog report operator of each company's quinzenal pack. */
