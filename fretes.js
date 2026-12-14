@@ -1,5 +1,5 @@
-// fretes.js v1.8.143 — validação por CT-e + motivo Unilog; devolução decidida sai de cobrança a mais
-const FRETES_JS_VERSION = '1.8.143';
+// fretes.js v1.8.144 — cobrança a mais sem NFs com devolução (ficam em Devolução por explicar / Delta / Unilog)
+const FRETES_JS_VERSION = '1.8.144';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4635,9 +4635,16 @@ function verdictFromCteValidacao(rec) {
 
 /** Responsabilidade da devolução já escolhida (Delta ou Unilog) — não «Por definir». */
 function nfDevolucaoRespDecided(x) {
-  if (!x || !(x.temDevolucao || x.status === 'dev')) return false;
+  if (!nfHasDevolucao(x)) return false;
   const resp = effectiveRespForNf(x.nf, x);
   return resp === 'Delta' || resp === 'Unilog';
+}
+
+/** Qualquer NF com devolução (flag, estado «dev», ou CT-e de retorno ainda na cobrança). */
+function nfHasDevolucao(x) {
+  if (!x) return false;
+  if (x.temDevolucao || x.status === 'dev') return true;
+  return billedCtesOf(x).some(c => c.devolucao);
 }
 
 function lookupCteVal(nf, cte, idx) {
@@ -4667,14 +4674,15 @@ function hydrateCteValFromPersist(nf, cte, idx) {
 
 /**
  * Possível cobrança a mais: NF ainda na cobrança com 2+ CT-e faturados
- * (depois de tirar inválidos Unilog e devoluções Delta). Sai da lista quando
- * OK, KO, cada CT-e Validado/Rejeitado, ou devolução com responsabilidade Delta/Unilog.
- * «Por definir» continua. NFs com 1 CT-e restante saem. Valores iguais já não são exigidos.
+ * (depois de tirar inválidos Unilog). Sem NFs com devolução — Por definir fica
+ * só em «Devolução por explicar»; Delta → adicionais válidos; Unilog → A enviar Unilog.
+ * Sai da lista quando OK, KO, ou cada CT-e Validado/Rejeitado.
+ * NFs com 1 CT-e restante saem. Valores iguais já não são exigidos.
  */
 function nfIsOverchargeSuspect(x) {
   if (!x || x.cobrancaExcluir) return false;
   if (x.custoOk || x.custoKo) return false;
-  if (nfDevolucaoRespDecided(x)) return false;
+  if (nfHasDevolucao(x)) return false;
   if (cteValidacaoSummary(x).complete) return false;
   return ctesForOverchargeCheck(x).length >= 2;
 }
@@ -4979,7 +4987,7 @@ function buildNfRecord(g) {
   let freteMinBase = 0;
   const uf = normUf(g.uf) || normUf((ctes.find(c => c.uf) || {}).uf);
   const billedForOc = billedCtes.filter(c => num(c.pago) > 0 && !isCteDevDeltaOk(c.numCte));
-  const overchargeFlag = !!(!allCteExcl && billedForOc.length >= 2);
+  const overchargeFlag = !!(!allCteExcl && !temDevolucao && billedForOc.length >= 2);
   const overchargeEach = overchargeFlag ? num(billedForOc.find(c => num(c.pago) > 0)?.pago) : 0;
   // Same pattern with a devolução: each return needs a responsible party (Delta or Unilog).
   const devExplainFlag = !!(identicalDistinct && nCte >= 2 && temDevolucao);
@@ -5024,7 +5032,7 @@ function buildNfRecord(g) {
     const where = [...new Set(qzForaCtes.map(c => `Dt CTE em ${c.qzForaQz.label}, faturado em ${c.qzFirst?.quinzenaLabel || '?'}`))].join('; ');
     motivo += ` 📅 ${qzForaCtes.length} CT-e fora da quinzena (${where}) — fica no total do ficheiro que o faturou.`;
   }
-  if (overchargeFlag) {
+  if (overchargeFlag && !temDevolucao) {
     const ocN = billedForOc.length;
     if (identicalDistinct) {
       const eachPct = g.valorNF > 0 ? overchargeEach / g.valorNF : 0;
@@ -6570,7 +6578,7 @@ function overchargeKpiHtml() {
   if (!list.length) return '';
   const pago = list.reduce((s, x) => s + x.pago, 0);
   const excesso = list.reduce((s, x) => s + x.diff, 0);
-  return `<div class="kpi flag qz-kpi-filter" data-cte-goto="overcharge" role="button" tabindex="0" title="NFs ainda na cobrança com 2 ou mais CT-e — até OK/KO, validar cada CT-e, ou responsabilidade Delta/Unilog na devolução">
+  return `<div class="kpi flag qz-kpi-filter" data-cte-goto="overcharge" role="button" tabindex="0" title="NFs ainda na cobrança com 2 ou mais CT-e, sem devolução — até OK/KO ou validar cada CT-e">
     <div class="label">Possível cobrança a mais 💰</div><div class="value">${list.length}</div>
     <div class="sub">pago ${fmtMoney(pago)} · excesso ${fmtMoney(excesso)} vs 6% · por validar</div></div>`;
 }
@@ -6615,7 +6623,7 @@ function renderOverchargePanel() {
       : 'Nenhuma';
   }
   if (!list.length) {
-    body.innerHTML = '<tr><td colspan="15" class="empty">Nenhuma NF com 2 ou mais CT-e ainda na cobrança por validar.</td></tr>';
+    body.innerHTML = '<tr><td colspan="15" class="empty">Nenhuma NF com 2 ou mais CT-e ainda na cobrança por validar (devoluções ficam em «Devolução por explicar»).</td></tr>';
     return;
   }
   body.innerHTML = list.map(x => {
@@ -11535,7 +11543,7 @@ window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
       ]
     });
     const mixHits = recMix.ctes.filter(c => c.devDeltaOk).map(c => String(c.numCte));
-    const mixOk = nfIsOverchargeSuspect(recMix) && recMix.custoOk !== 1
+    const mixOk = !nfIsOverchargeSuspect(recMix) && recMix.temDevolucao && recMix.custoOk !== 1
       && recMix.aceiteDevDelta > 0.5 && recMix.diff > 0.5
       && mixHits.length === 1 && mixHits[0] === '321057'
       && recMix.ctes.filter(c => !c.devDeltaOk && !c.cobrancaExcluir).length === 2
@@ -11634,17 +11642,21 @@ window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
         { numCte: '1745896', pago: esperado, devolucao: true }
       ]
     });
-    const porOk = recPor.status === 'dev' && nfIsOverchargeSuspect(recPor)
+    const porOk = recPor.status === 'dev' && recPor.devExplainFlag && !nfIsOverchargeSuspect(recPor)
       && unilogClaimNFs([recPor]).length === 1;
+
+    const ocSample = overchargeNFs([recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor]);
+    const ocDevFree = ocSample.length === 1 && String(ocSample[0].nf) === '968854'
+      && ocSample.every(x => !nfHasDevolucao(x));
 
     delete nfRespByCo[co][kUni];
     delete nfRespByCo[co][kDel];
     delete nfRespByCo[co][kPor];
 
-    if (!mixOk || !allValOk || !allRejOk || !pendOk || !uniOk || !delOk || !porOk) {
+    if (!mixOk || !allValOk || !allRejOk || !pendOk || !uniOk || !delOk || !porOk || !ocDevFree) {
       console.warn('[Fretes] CT-e validação / devolução overcharge checks failed', {
-        mixOk, allValOk, allRejOk, pendOk, uniOk, delOk, porOk,
-        recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor
+        mixOk, allValOk, allRejOk, pendOk, uniOk, delOk, porOk, ocDevFree,
+        recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor, ocSample
       });
     } else console.debug('[Fretes] CT-e validação / devolução overcharge OK');
   } catch (err) {
