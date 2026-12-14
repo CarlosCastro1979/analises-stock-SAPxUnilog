@@ -571,7 +571,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.133 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.134 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2083,7 +2083,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.133 — Fretes + proxy + stock:</strong> com o indicador «OK · proxy …» o restore dos quinzenais já não aborta («Supabase not ready»). Protecção Unilog: se faltar dep. 0011 / cl.00 (ou cair muito vs o último), o Processar e Guardar pede confirmação.
+        <strong>Atualização v1.8.134 — Cloud ready em toda a app:</strong> <code>isDbReady</code> / <code>waitForDb</code> partilhados (ponto verde / <code>data-db-ok</code>) — Fretes, Stock, Armazém, Insumos e Total Brasil deixam de depender do texto exacto «Supabase OK» (também «OK · proxy …»).
+        <br><strong>Atualização v1.8.133 — Fretes + proxy + stock:</strong> com o indicador «OK · proxy …» o restore dos quinzenais já não aborta («Supabase not ready»). Protecção Unilog: se faltar dep. 0011 / cl.00 (ou cair muito vs o último), o Processar e Guardar pede confirmação.
         <br><strong>Atualização v1.8.132 — Proxy Cloudflare por defeito:</strong> a app usa <code>perf-logistica-sb.perf-logistica-delta.workers.dev</code> (contorna bloqueio Unilog a <code>*.supabase.co</code>). <code>?sb=direct</code> força Supabase directo; <code>?sb=reset</code> volta ao proxy.
         <br><strong>Atualização v1.8.131 — URL Supabase configurável (proxy):</strong> para redes que bloqueiam <code>*.supabase.co</code>, usa <code>?sb=https://teu-proxy</code> (grava no browser) ou <code>?sb=reset</code> para voltar ao defeito. O indicador mostra «OK · proxy …» quando activo.
         <br><strong>Atualização v1.8.130 — Erros retirados + NF 4560:</strong> a NF 4560 (transferência) também sai da cobrança; as NFs eliminadas ficam na sub-aba <strong>Erros retirados das NF</strong> (sob Anomalias SAP), fora dos totais.
@@ -3069,6 +3070,13 @@ async function loadLastSaved(silent=false){
   if(typeof window._fteLoadSavedPromise!=='undefined'&&window._fteLoadSavedPromise){
     try{await window._fteLoadSavedPromise;}catch(_){}
   }
+  if(typeof waitForDb==='function'){
+    const dbOk=await waitForDb(8000);
+    if(!dbOk){
+      if(!silent)toast('Cloud offline / a ligar — espera o ponto verde (OK) e tenta de novo.','error');
+      return false;
+    }
+  }
   const hadDb=await loadFromDB(true);
   if(hadDb){
     // Metadata labels only — do NOT download SAP/Unilog Excel packs (OOM duplicate).
@@ -3545,6 +3553,7 @@ async function init(){
 function setDB(ok){
   const dot=document.getElementById('dbDot');
   const lbl=document.getElementById('dbLbl');
+  try{document.documentElement.dataset.dbOk=ok?'1':'0';}catch(_){}
   if(dot)dot.className='db-dot'+(ok?' ok':'');
   if(!lbl)return;
   if(!ok){lbl.textContent='offline';lbl.title=SB_URL;return;}
@@ -3553,6 +3562,36 @@ function setDB(ok){
   lbl.textContent=SB_URL_IS_PROXY?('OK · proxy '+host):'Supabase OK';
   lbl.title=SB_URL;
 }
+/** Fonte única: cloud pronta (direct ou proxy). Não depender do texto exacto do label. */
+function isDbReady(){
+  try{if(document.documentElement.dataset.dbOk==='1')return true;}catch(_){}
+  const dot=document.getElementById('dbDot');
+  if(dot?.classList.contains('ok'))return true;
+  const lbl=(document.getElementById('dbLbl')?.textContent||'').trim();
+  if(/^offline$/i.test(lbl))return false;
+  if(/Supabase OK/i.test(lbl)||/^OK\b/i.test(lbl)||/OK\s*·\s*proxy/i.test(lbl))return true;
+  return false;
+}
+function isDbOffline(){
+  try{if(document.documentElement.dataset.dbOk==='0'){
+    const lbl=(document.getElementById('dbLbl')?.textContent||'').trim();
+    return /^offline$/i.test(lbl);
+  }}catch(_){}
+  return /^offline$/i.test((document.getElementById('dbLbl')?.textContent||'').trim());
+}
+async function waitForDb(maxMs=8000){
+  const start=Date.now();
+  while(Date.now()-start<maxMs){
+    if(isDbReady())return true;
+    if(isDbOffline())return false;
+    await new Promise(r=>setTimeout(r,40));
+  }
+  return isDbReady();
+}
+window.isDbReady=isDbReady;
+window.isDbOffline=isDbOffline;
+window.waitForDb=waitForDb;
+window.setDB=setDB;
 
 // ── FILES ──
 function padSapDepLabel(dk){const n=Number(dk);return Number.isFinite(n)&&n>0?String(n).padStart(4,'0'):String(dk||'');}
@@ -6572,6 +6611,10 @@ function switchCompany(){
 
 async function loadFromDB(silent=false){
   try{
+    if(typeof waitForDb==='function'){
+      const dbOk=await waitForDb(8000);
+      if(!dbOk){if(!silent)toast('Cloud offline / a ligar — espera o ponto verde (OK) e tenta de novo.','error');return false;}
+    }
     syncCompanyDepotMap();
     const{data,error}=await db.from('logistica_stock').select('*').eq('id',company).single();
     if(error||!data){if(!silent)toast('Sem dados para '+company,'error');return false;}
@@ -8752,6 +8795,10 @@ async function processPecas(){
 
 async function loadPecasData(){
   try{
+    if(typeof waitForDb==='function'){
+      const dbOk=await waitForDb(8000);
+      if(!dbOk)return;
+    }
     // Load catalogue
     const{data:cat}=await db.from('pecas_at').select('*').eq('company',company);
     const catMap={};(cat||[]).forEach(p=>catMap[p.material]=p);
@@ -10711,19 +10758,19 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.133', function () {
+  load('fretes.js', 'v=1.8.134', function () {
     loadInventarioAcerto();
-    load('armazem.js', 'v=1.0.43', function () {
-      load('total-brasil.js', 'v=1.0.0');
-      load('insumos.js', 'v=1.0.1', bootApp, bootApp);
+    load('armazem.js', 'v=1.0.44', function () {
+      load('total-brasil.js', 'v=1.0.1');
+      load('insumos.js', 'v=1.0.2', bootApp, bootApp);
     }, function () {
       var e = document.getElementById('arm-initErr');
       if (e) e.style.display = 'block';
-      load('insumos.js', 'v=1.0.1', bootApp, bootApp);
+      load('insumos.js', 'v=1.0.2', bootApp, bootApp);
     });
   }, function () {
     loadInventarioAcerto();
-    load('insumos.js', 'v=1.0.1', bootApp, bootApp);
+    load('insumos.js', 'v=1.0.2', bootApp, bootApp);
   });
   // Fallback if external scripts hang (e.g. network/CDN)
   setTimeout(bootApp, 8000);

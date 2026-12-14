@@ -69,6 +69,10 @@ function tbHasAny(r) {
 }
 
 async function tbFetchRec(co, slot) {
+  if (typeof window.waitForDb === 'function') {
+    const dbOk = await window.waitForDb(8000);
+    if (!dbOk) throw new Error('Cloud offline / a ligar');
+  }
   const { data, error } = await db.from('logistica_excel_files')
     .select('slot,file_name,uploaded_at,file_data').eq('company', co).eq('slot', slot);
   if (error) throw error;

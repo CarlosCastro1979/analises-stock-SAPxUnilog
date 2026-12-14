@@ -1,5 +1,5 @@
-// fretes.js v1.8.133 — fteWaitForDb aceita «OK · proxy …» (não só «Supabase OK»)
-const FRETES_JS_VERSION = '1.8.133';
+// fretes.js v1.8.134 — waitForDb partilhado (proxy/direct); restore não depende do texto do label
+const FRETES_JS_VERSION = '1.8.134';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -109,21 +109,23 @@ function fteCompany() {
 
 /** Wait until Supabase probe finished (avoid silent empty restore while still "conectando…"). */
 function fteDbLooksReady() {
+  if (typeof window.isDbReady === 'function') return !!window.isDbReady();
+  try { if (document.documentElement.dataset.dbOk === '1') return true; } catch (_) {}
   const dot = document.getElementById('dbDot');
   if (dot?.classList.contains('ok')) return true;
   const lbl = (document.getElementById('dbLbl')?.textContent || '').trim();
   if (/^offline$/i.test(lbl)) return false;
-  // Direct: "Supabase OK" · proxy: "OK · proxy host…"
-  if (/Supabase OK/i.test(lbl)) return true;
-  if (/^OK\b/i.test(lbl) || /OK\s*·\s*proxy/i.test(lbl)) return true;
+  if (/Supabase OK/i.test(lbl) || /^OK\b/i.test(lbl) || /OK\s*·\s*proxy/i.test(lbl)) return true;
   return false;
 }
 async function fteWaitForDb(maxMs = 8000) {
+  if (typeof window.waitForDb === 'function') return window.waitForDb(maxMs);
   const start = Date.now();
   while (Date.now() - start < maxMs) {
     if (fteDbLooksReady()) return true;
-    const lbl = (document.getElementById('dbLbl')?.textContent || '').trim();
-    if (/^offline$/i.test(lbl)) return false;
+    if (typeof window.isDbOffline === 'function' ? window.isDbOffline() : /^offline$/i.test((document.getElementById('dbLbl')?.textContent || '').trim())) {
+      return false;
+    }
     await fteYield();
   }
   return fteDbLooksReady();
@@ -7659,7 +7661,7 @@ async function _loadSavedFretesFilesImpl(silent = false) {
   const dbOk = await fteWaitForDb(8000);
   if (!dbOk) {
     console.warn('[fretes] load saved aborted — Supabase not ready', co);
-    if (!silent) fteToastError('Cloud offline / a ligar — espera «Supabase OK» e tenta de novo.');
+    if (!silent) fteToastError('Cloud offline / a ligar — espera o ponto verde (OK) e tenta de novo.');
     return false;
   }
 

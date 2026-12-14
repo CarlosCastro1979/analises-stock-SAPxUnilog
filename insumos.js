@@ -172,6 +172,13 @@
     const silent = !!opts.silent;
     try {
       if (typeof fetchExcelFiles !== 'function') return false;
+      if (typeof window.waitForDb === 'function') {
+        const dbOk = await window.waitForDb(8000);
+        if (!dbOk) {
+          if (!silent) toastMsg('Cloud offline / a ligar — espera o ponto verde (OK) e tenta de novo.', 'error');
+          return false;
+        }
+      }
       const meta = await fetchExcelFiles([slotKey()]);
       const rec = meta[slotKey()];
       if (!rec?.file_data) {

@@ -3373,6 +3373,15 @@ async function processArmFiles() {
 
 async function loadSavedArmazem(silent) {
   if (typeof db === 'undefined') return false;
+  if (typeof window.waitForDb === 'function') {
+    const dbOk = await window.waitForDb(8000);
+    if (!dbOk) {
+      if (!silent && typeof armToast === 'function') {
+        armToast('Cloud offline / a ligar — espera o ponto verde (OK) e tenta de novo.', 'error');
+      }
+      return false;
+    }
+  }
   const co = armCompany();
   if (_armLoadPromise && _armLoadPromiseCo === co) return _armLoadPromise;
   _armLoadPromiseCo = co;
