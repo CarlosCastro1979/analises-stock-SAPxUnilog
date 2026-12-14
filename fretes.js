@@ -1,5 +1,5 @@
-// fretes.js v1.8.142 — CT-e (não NF) inválidos Unilog; +87156; cobrança a mais = multi CT-e
-const FRETES_JS_VERSION = '1.8.142';
+// fretes.js v1.8.143 — validação por CT-e + motivo Unilog; devolução decidida sai de cobrança a mais
+const FRETES_JS_VERSION = '1.8.143';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4599,14 +4599,83 @@ function findNfRec(nf) {
   ) || null;
 }
 
+/** CT-e faturados (pago>0) ainda na cobrança, sem retornos Delta reconhecidos — base da decisão OK/KO. */
+function billedCtesJudged(x) {
+  return ctesForOverchargeCheck(x);
+}
+
+function cteValidacaoOf(c) {
+  const v = c?.validacao || 'pendente';
+  return v === 'validado' || v === 'rejeitado' ? v : 'pendente';
+}
+
+function cteValidacaoSummary(rec) {
+  const billed = billedCtesJudged(rec);
+  let nVal = 0, nRej = 0, nPend = 0, validadoPago = 0, rejeitadoPago = 0;
+  billed.forEach(c => {
+    const v = cteValidacaoOf(c);
+    const p = num(c.pago);
+    if (v === 'validado') { nVal++; validadoPago += p; }
+    else if (v === 'rejeitado') { nRej++; rejeitadoPago += p; }
+    else nPend++;
+  });
+  return {
+    billed, nVal, nRej, nPend, validadoPago, rejeitadoPago,
+    complete: billed.length > 0 && nPend === 0
+  };
+}
+
+function verdictFromCteValidacao(rec) {
+  const s = cteValidacaoSummary(rec);
+  if (!s.complete) return '';
+  if (s.nVal === s.billed.length) return 'ok';
+  if (s.nRej === s.billed.length) return 'ko';
+  return 'parcial';
+}
+
+/** Responsabilidade da devolução já escolhida (Delta ou Unilog) — não «Por definir». */
+function nfDevolucaoRespDecided(x) {
+  if (!x || !(x.temDevolucao || x.status === 'dev')) return false;
+  const resp = effectiveRespForNf(x.nf, x);
+  return resp === 'Delta' || resp === 'Unilog';
+}
+
+function lookupCteVal(nf, cte, idx) {
+  const map = getNfOk(nf)?.ctes;
+  if (!map || typeof map !== 'object') return null;
+  const key = cte?.cteKey || normCteKey(cte, idx);
+  if (key && map[key]) return map[key];
+  const numCte = String(cte?.numCte ?? '').trim();
+  if (numCte && map[numCte]) return map[numCte];
+  if (numCte) {
+    const found = Object.values(map).find(e => e && String(e.numCte || '').trim() === numCte);
+    if (found) return found;
+  }
+  return null;
+}
+
+function hydrateCteValFromPersist(nf, cte, idx) {
+  if (!cte) return cte;
+  const saved = lookupCteVal(nf, cte, idx);
+  if (saved) {
+    if (saved.validacao === 'validado' || saved.validacao === 'rejeitado') cte.validacao = saved.validacao;
+    if (saved.motivo != null) cte.motivoUnilog = String(saved.motivo);
+  }
+  if (cte.motivoUnilog == null) cte.motivoUnilog = '';
+  return cte;
+}
+
 /**
  * Possível cobrança a mais: NF ainda na cobrança com 2+ CT-e faturados
- * (depois de tirar inválidos Unilog e devoluções Delta). Fica na lista até Carlos
- * marcar OK (custo válido). NFs com 1 CT-e restante saem. Valores iguais já não são exigidos.
+ * (depois de tirar inválidos Unilog e devoluções Delta). Sai da lista quando
+ * OK, KO, cada CT-e Validado/Rejeitado, ou devolução com responsabilidade Delta/Unilog.
+ * «Por definir» continua. NFs com 1 CT-e restante saem. Valores iguais já não são exigidos.
  */
 function nfIsOverchargeSuspect(x) {
   if (!x || x.cobrancaExcluir) return false;
-  if (x.custoOk) return false;
+  if (x.custoOk || x.custoKo) return false;
+  if (nfDevolucaoRespDecided(x)) return false;
+  if (cteValidacaoSummary(x).complete) return false;
   return ctesForOverchargeCheck(x).length >= 2;
 }
 
@@ -4814,7 +4883,8 @@ function analyzeCteEntry(cte, idx, valorNF, nCteTotal) {
     diffPct,
     explicacao,
     cteKey: cte.cteKey || normCteKey(cte, idx),
-    validacao: cte.validacao || 'pendente'
+    validacao: cte.validacao || 'pendente',
+    motivoUnilog: cte.motivoUnilog || ''
   };
 }
 
@@ -4889,6 +4959,7 @@ function buildNfRecord(g) {
   const ctes = ctesRaw.map((c, i) => {
     const a = analyzeCteEntry(c, i, g.valorNF, nCteAll);
     a.cobrancaExcluir = !!c.cobrancaExcluir;
+    hydrateCteValFromPersist(g.nf, a, i);
     return a;
   });
   const billedCtes = ctes.filter(c => !c.cobrancaExcluir);
@@ -5026,10 +5097,18 @@ function settleAceite(rec) {
   }
 
   const mark = getNfOk(rec.nf);
+  const cteSum = cteValidacaoSummary(rec);
+  rec.cteValN = cteSum.nVal;
+  rec.cteRejN = cteSum.nRej;
+  rec.ctePendN = cteSum.nPend;
   const verdict = effectiveVerdictForNf(rec.nf, rec.temDevolucao, rec);
   rec.custoOk = verdict === 'ok' ? 1 : 0;
-  rec.custoKo = verdict === 'ko' ? 1 : 0;
-  const manual = rec.custoOk ? Math.max(0, raw - min - tde - devDelta) : 0;
+  rec.custoKo = (verdict === 'ko' || verdict === 'parcial') ? 1 : 0;
+  rec.verdictParcial = verdict === 'parcial' ? 1 : 0;
+  const remain = Math.max(0, raw - min - tde - devDelta);
+  let manual = 0;
+  if (rec.custoOk) manual = remain;
+  else if (cteSum.complete) manual = Math.min(remain, Math.max(0, cteSum.validadoPago - base));
   rec.aceiteMin = min;
   rec.aceiteTde = tde;
   rec.aceiteDevDelta = devDelta;
@@ -5045,6 +5124,9 @@ function settleAceite(rec) {
     .replace(/ CT-e [0-9, ]+ reconhecido\(s\) como devolução responsabilidade Delta — custo válido\./g, '')
     .replace(/ Validado manualmente — [^.]*\./, '')
     .replace(/ KO — a reclamar Unilog( — [^.]+)?\./, '')
+    .replace(/ Validado parcial — [^.]*\./g, '')
+    .replace(/ Todos os CT-e validados\./g, '')
+    .replace(/ Todos os CT-e rejeitados — a reclamar Unilog( — [^.]+)?\./g, '')
     .replace(/ Fora da cobrança — transferência\./g, '')
     .replace(/ Transferência nunca paga — fora dos ajustes\./g, '')
     .replace(/ Fora da cobrança — CT-e não validado Unilog( \(ajuste\))?\./g, '')
@@ -5056,9 +5138,33 @@ function settleAceite(rec) {
   if (rec.devDelta && devDelta > 0.005) rec.motivo += deltaNote;
   const notaEsc = String(mark?.nota || '').replace(/\s+/g, ' ').trim()
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  if (manual > 0.005) rec.motivo += okMark + (notaEsc || 'custo adicional aceite') + '.';
-  else if (rec.custoKo) rec.motivo += koMark + (notaEsc ? ' — ' + notaEsc : '') + '.';
-  return refreshCobrancaFlags(applyCobrancaAjustes(rec));
+  if (manual > 0.005 && rec.custoOk) rec.motivo += okMark + (notaEsc || 'custo adicional aceite') + '.';
+  else if (rec.custoKo && verdict !== 'parcial' && !cteSum.complete) rec.motivo += koMark + (notaEsc ? ' — ' + notaEsc : '') + '.';
+  if (cteSum.complete) {
+    const rejTxt = cteSum.billed.filter(c => cteValidacaoOf(c) === 'rejeitado').map(c => {
+      const m = String(c.motivoUnilog || '').replace(/\s+/g, ' ').trim()
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return m ? `CT-e ${c.numCte}: ${m}` : `CT-e ${c.numCte}`;
+    }).join('; ');
+    if (cteSum.nVal === cteSum.billed.length) rec.motivo += ' Todos os CT-e validados.';
+    else if (cteSum.nRej === cteSum.billed.length) rec.motivo += ' Todos os CT-e rejeitados — a reclamar Unilog' + (rejTxt ? ' — ' + rejTxt : '') + '.';
+    else rec.motivo += ` Validado parcial — ${cteSum.nVal} aceite, ${cteSum.nRej} rejeitado (a reclamar Unilog)` + (rejTxt ? ': ' + rejTxt : '') + '.';
+  }
+  applyCobrancaAjustes(rec);
+  refreshCobrancaFlags(rec);
+  applyCteValidacaoStatus(rec);
+  return rec;
+}
+
+/** NF deixa «Investigar» quando todos os CT-e faturados estão Validado ou Rejeitado. */
+function applyCteValidacaoStatus(rec) {
+  if (!rec || rec.cobrancaExcluir || rec.cobrancaDescontoSap) return rec;
+  const sum = cteValidacaoSummary(rec);
+  if (!sum.complete) return rec;
+  if (sum.nVal === sum.billed.length) rec.status = 'ok';
+  else if (sum.nRej === sum.billed.length) rec.status = 'ko';
+  else rec.status = 'parcial';
+  return rec;
 }
 
 /** Transferências / CT-e inválidos fora da fatura + desconto anomalias SAP (Unilog). */
@@ -5109,12 +5215,8 @@ function applyCobrancaAjustes(rec) {
   return rec;
 }
 
-function setCteValidacao(nfStr, cteKey, value) {
-  const nf = currentNFs.find(x => String(x.nf) === String(nfStr));
-  if (!nf) return;
-  const idx = nf.ctes.findIndex(c => c.cteKey === cteKey);
-  if (idx < 0) return;
-  nf.ctes[idx].validacao = value;
+function rebuildNfAfterCteEdit(nf) {
+  if (!nf) return nf;
   const rebuilt = buildNfRecord({
     nf: nf.nf, cliente: nf.cliente, transportador: nf.transportador, modalidade: nf.modalidade,
     valorNF: nf.valorNF, ctes: nf.ctes, temDevolucao: nf.temDevolucao, dtNF: nf.dtNF,
@@ -5125,20 +5227,86 @@ function setCteValidacao(nfStr, cteKey, value) {
   delete nf.mesRef;
   delete nf.dtRef;
   enrichNF(nf);
-  renderTable();
+  return nf;
+}
+
+function setCteValidacao(nfStr, cteKey, value) {
+  const nf = currentNFs.find(x => String(x.nf) === String(nfStr));
+  if (!nf) return;
+  const idx = nf.ctes.findIndex(c => c.cteKey === cteKey);
+  if (idx < 0) return;
+  const next = value === 'validado' || value === 'rejeitado' ? value : 'pendente';
+  nf.ctes[idx].validacao = next;
+  patchCteValPersist(nfStr, cteKey, {
+    validacao: next,
+    numCte: nf.ctes[idx].numCte,
+    motivo: nf.ctes[idx].motivoUnilog || ''
+  });
+  rebuildNfAfterCteEdit(nf);
+  refreshCostView(nfStr);
+}
+
+function setCteMotivo(nfStr, cteKey, motivo, numCte) {
+  const nf = currentNFs.find(x => String(x.nf) === String(nfStr));
+  const cte = nf?.ctes?.find(c => c.cteKey === cteKey);
+  if (cte) cte.motivoUnilog = motivo;
+  patchCteValPersist(nfStr, cteKey, {
+    motivo: motivo || '',
+    numCte: numCte || cte?.numCte || '',
+    validacao: cte ? cteValidacaoOf(cte) : ''
+  });
 }
 
 function reopenNfDetail(nfStr) {
   const nfRec = currentNFs.find(n => String(n.nf) === String(nfStr));
   if (!nfRec) return;
   document.querySelectorAll('.detail-row').forEach(d => d.remove());
-  const rows = $('nfTableBody').querySelectorAll('tr.row-clickable');
+  const rows = $('nfTableBody')?.querySelectorAll('tr.row-clickable') || [];
   for (const row of rows) {
-    if (String(row.cells[0]?.textContent || '').trim() === String(nfStr)) {
+    if (String(row.dataset.nf || '') === String(nfStr)
+      || String(row.cells[0]?.textContent || '').replace(/\s+/g, ' ').trim().startsWith(String(nfStr))) {
       toggleDetail(row, nfRec);
       break;
     }
   }
+}
+
+function cteMotivoInputHtml(nf, c) {
+  const key = c.cteKey || normCteKey(c);
+  return `<input type="text" class="cte-val-motivo" data-nf="${fteEscAttr(nf)}" data-key="${fteEscAttr(key)}" data-num="${fteEscAttr(c.numCte || '')}" value="${fteEscAttr(c.motivoUnilog || '')}" placeholder="Motivo para a Unilog…">`;
+}
+
+function cteMotivoStackHtml(x, opts = {}) {
+  const billed = billedCtesOf(x).filter(c => num(c.pago) > 0.005);
+  let list = billed;
+  if (opts.onlyRejeitado) {
+    const rej = billed.filter(c => cteValidacaoOf(c) === 'rejeitado');
+    if (rej.length) list = rej;
+  }
+  if (!list.length) return '<span class="muted">—</span>';
+  return `<div class="cte-motivo-stack">${list.map(c =>
+    `<label class="cte-motivo-line"><span class="muted">${fteEscAttr(c.numCte || 'CT-e')}</span>${cteMotivoInputHtml(x.nf, c)}</label>`
+  ).join('')}</div>`;
+}
+
+function cteMotivoSortKey(x) {
+  return billedCtesOf(x).map(c => String(c.motivoUnilog || '').trim()).filter(Boolean).join(' ');
+}
+
+function bindCteValInputs(root) {
+  if (!root) return;
+  root.querySelectorAll('.cte-val-btn').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      setCteValidacao(btn.dataset.nf, btn.dataset.key, btn.dataset.val);
+    });
+  });
+  root.querySelectorAll('.cte-val-motivo').forEach(inp => {
+    inp.addEventListener('click', e => e.stopPropagation());
+    inp.addEventListener('input', () => {
+      setCteMotivo(inp.dataset.nf, inp.dataset.key, inp.value, inp.dataset.num);
+    });
+  });
 }
 
 function processRows(rows, fileName, sheetName, headers, opts = {}) {
@@ -5312,9 +5480,9 @@ function computeSummary(list, fileName) {
   const periodoInicio = dates.length ? new Date(Math.min(...dates)) : null;
   const periodoFim = dates.length ? new Date(Math.max(...dates)) : null;
 
-  const byStatus = { ok: 0, fix165: 0, min: 0, dev: 0, flag: 0, low: 0 };
-  const excessoByStatus = { ok: 0, fix165: 0, min: 0, dev: 0, flag: 0, low: 0 };
-  const pagoByStatus = { ok: 0, fix165: 0, min: 0, dev: 0, flag: 0, low: 0 };
+  const byStatus = { ok: 0, fix165: 0, min: 0, dev: 0, flag: 0, parcial: 0, ko: 0, low: 0 };
+  const excessoByStatus = { ok: 0, fix165: 0, min: 0, dev: 0, flag: 0, parcial: 0, ko: 0, low: 0 };
+  const pagoByStatus = { ok: 0, fix165: 0, min: 0, dev: 0, flag: 0, parcial: 0, ko: 0, low: 0 };
   let nUnicoCte = 0, nMultiplosCte = 0;
   let excessoPositivo = 0, deficit = 0;
 
@@ -5324,9 +5492,13 @@ function computeSummary(list, fileName) {
   let nDevDelta = 0, nDevDeltaCte = 0, nTde = 0, nValidado = 0;
   let nOneAbove = 0, excessoOne = 0, nMultiAbove = 0, excessoMulti = 0;
   billed.forEach(x => {
-    byStatus[x.status]++;
-    excessoByStatus[x.status] += x.diff;
-    pagoByStatus[x.status] += x.pago;
+    const st = byStatus[x.status] == null ? 'flag' : x.status;
+    if (byStatus[st] == null) byStatus[st] = 0;
+    if (excessoByStatus[st] == null) excessoByStatus[st] = 0;
+    if (pagoByStatus[st] == null) pagoByStatus[st] = 0;
+    byStatus[st]++;
+    excessoByStatus[st] += x.diff;
+    pagoByStatus[st] += x.pago;
     if (x.nCte === 1) nUnicoCte++; else nMultiplosCte++;
     if (x.diff > 0) excessoPositivo += x.diff;
     else if (x.diff < 0) deficit += x.diff;
@@ -5457,7 +5629,7 @@ function sortMonthlyRows(rows, sortState) {
 function aggregateMonthTotals(rows) {
   const t = {
     totalNF: 0, totalValorNF: 0, totalPago: 0, totalEsperado: 0, excesso: 0,
-    qtd_ok: 0, qtd_fix165: 0, qtd_min: 0, qtd_dev: 0, qtd_flag: 0, qtd_low: 0
+    qtd_ok: 0, qtd_fix165: 0, qtd_min: 0, qtd_dev: 0, qtd_flag: 0, qtd_parcial: 0, qtd_ko: 0, qtd_low: 0
   };
   rows.forEach(m => {
     t.totalNF += m.totalNF;
@@ -5470,6 +5642,8 @@ function aggregateMonthTotals(rows) {
     t.qtd_min += m.qtd_min;
     t.qtd_dev += m.qtd_dev;
     t.qtd_flag += m.qtd_flag;
+    t.qtd_parcial += m.qtd_parcial || 0;
+    t.qtd_ko += m.qtd_ko || 0;
     t.qtd_low += m.qtd_low;
   });
   t.pctPagoSobreNF = t.totalValorNF ? t.totalPago / t.totalValorNF : 0;
@@ -5523,6 +5697,8 @@ function monthExportRowFull(m, label) {
     'Acima do esperado': m.qtd_min,
     'Com devolução': m.qtd_dev,
     'A investigar': m.qtd_flag,
+    'Validado parcial': m.qtd_parcial || 0,
+    'KO': m.qtd_ko || 0,
     'Abaixo': m.qtd_low
   };
 }
@@ -5648,7 +5824,7 @@ function computeMonthly(list) {
     if (!byMes[m]) byMes[m] = {
       mesRef: m, mesLabel: fmtMesLabel(m), items: [],
       totalNF: 0, totalValorNF: 0, totalPago: 0, totalEsperado: 0, excesso: 0,
-      qtd_ok: 0, qtd_fix165: 0, qtd_min: 0, qtd_dev: 0, qtd_flag: 0, qtd_low: 0
+      qtd_ok: 0, qtd_fix165: 0, qtd_min: 0, qtd_dev: 0, qtd_flag: 0, qtd_parcial: 0, qtd_ko: 0, qtd_low: 0
     };
     const b = byMes[m];
     b.items.push(x);
@@ -5657,7 +5833,7 @@ function computeMonthly(list) {
     b.totalPago += x.pago;
     b.totalEsperado += x.esperado;
     b.excesso += x.diff;
-    b['qtd_' + x.status]++;
+    b['qtd_' + (x.status || 'flag')] = (b['qtd_' + (x.status || 'flag')] || 0) + 1;
   });
   return Object.values(byMes).map(b => ({
     ...b,
@@ -5779,6 +5955,8 @@ function nfExportRow(x) {
     'Adicional válido': x.aceite || 0,
     'Validação': nfVerdictLabel(effectiveVerdictForNf(x.nf, x.temDevolucao, x)),
     'Observação validação': getNfOk(x.nf)?.nota || '',
+    'Motivo CT-e (Unilog)': (x.ctes || []).filter(c => String(c.motivoUnilog || '').trim())
+      .map(c => `${c.numCte || ''}: ${String(c.motivoUnilog).trim()}`).join(' | '),
     'Adicional validado': x.aceiteManual || 0,
     'Não esperado': x.diff,
     '% Pago': x.pct,
@@ -5808,6 +5986,7 @@ function cteExportRows() {
         'Desvio vs 6%': c.diff,
         'Explicação': c.explicacao || '',
         'Validação': c.validacao || 'pendente',
+        'Motivo': c.motivoUnilog || '',
         'Estado NF': (statusMeta[x.status] || {}).label || x.status,
         'Também faturado em': (c.qzAlsoIn || []).map(w => `${w.quinzenaLabel || w.quinzenaKey} (${w.fileName})`).join('; '),
         'Fora da quinzena (Dt CTE)': c.qzForaQz ? `${c.qzForaQz.label} (faturado em ${c.qzFirst?.quinzenaLabel || '?'})` : ''
@@ -5860,6 +6039,8 @@ function exportFullWorkbook() {
     ['Acima do esperado', s.byStatus.min, s.excessoByStatus.min, s.pagoByStatus.min],
     ['Com devolução', s.byStatus.dev, s.excessoByStatus.dev, s.pagoByStatus.dev],
     ['Sem devolução — investigar', s.byStatus.flag, s.excessoByStatus.flag, s.pagoByStatus.flag],
+    ['Validado parcial', s.byStatus.parcial, s.excessoByStatus.parcial, s.pagoByStatus.parcial],
+    ['KO — a reclamar Unilog', s.byStatus.ko, s.excessoByStatus.ko, s.pagoByStatus.ko],
     ['Abaixo do esperado', s.byStatus.low, s.excessoByStatus.low, s.pagoByStatus.low],
   ];
   if (s.sapLoaded) {
@@ -6151,11 +6332,13 @@ function renderAll() {
     { key: 'min', cls: 'bd-min', title: 'Acima do esperado', desc: '1 CT-e acima de 6% + impostos, e o pago não é o frete mínimo da UF nem a TDE de R$ 165. Ex.: aéreo, cobrança fora do contrato — podes marcar OK se for válido.' },
     { key: 'dev', cls: 'bd-dev', title: 'Com devolução', desc: 'Retorno assinalado. Com responsabilidade Delta o excedente sai da diferença e fica em adicionais válidos.' },
     { key: 'flag', cls: 'bd-flag', title: '⚠️ Sem devolução — investigar', desc: 'Múltiplos CT-e sem devolução — cada um pode cobrar % sobre a NF inteira.' },
+    { key: 'parcial', cls: 'bd-parcial', title: 'Validado parcial (OK+KO)', desc: 'Alguns CT-e aceites e outros rejeitados. Os rejeitados ficam a enviar à Unilog.' },
+    { key: 'ko', cls: 'bd-ko', title: 'KO — a reclamar Unilog', desc: 'Todos os CT-e faturados foram rejeitados. O excesso fica a enviar à Unilog.' },
     { key: 'low', cls: 'bd-low', title: 'Abaixo do esperado', desc: '1 CT-e abaixo de 5,9% da NF depois de tirar os impostos — pagou menos que os 6% + 11,25%.' },
   ];
   const breakdownEl = $('breakdown');
   if (breakdownEl) {
-    breakdownEl.innerHTML = bd.filter(b => (b.key !== 'low' && b.key !== 'fix165') || s.byStatus[b.key]).map(b => `
+    breakdownEl.innerHTML = bd.filter(b => (b.key !== 'low' && b.key !== 'fix165' && b.key !== 'parcial' && b.key !== 'ko') || s.byStatus[b.key]).map(b => `
     <div class="bd-card ${b.cls}${activeSubPanel === b.key ? ' active' : ''}" data-status="${b.key}" role="button" tabindex="0">
       <div class="n">${s.byStatus[b.key]} NF · dif. ${fmtMoney(s.excessoByStatus[b.key])}</div>
       <div class="t"><strong>${b.title}</strong><br>${b.desc}</div>
@@ -6387,7 +6570,7 @@ function overchargeKpiHtml() {
   if (!list.length) return '';
   const pago = list.reduce((s, x) => s + x.pago, 0);
   const excesso = list.reduce((s, x) => s + x.diff, 0);
-  return `<div class="kpi flag qz-kpi-filter" data-cte-goto="overcharge" role="button" tabindex="0" title="NFs ainda na cobrança com 2 ou mais CT-e — até marcar OK">
+  return `<div class="kpi flag qz-kpi-filter" data-cte-goto="overcharge" role="button" tabindex="0" title="NFs ainda na cobrança com 2 ou mais CT-e — até OK/KO, validar cada CT-e, ou responsabilidade Delta/Unilog na devolução">
     <div class="label">Possível cobrança a mais 💰</div><div class="value">${list.length}</div>
     <div class="sub">pago ${fmtMoney(pago)} · excesso ${fmtMoney(excesso)} vs 6% · por validar</div></div>`;
 }
@@ -6432,7 +6615,7 @@ function renderOverchargePanel() {
       : 'Nenhuma';
   }
   if (!list.length) {
-    body.innerHTML = '<tr><td colspan="14" class="empty">Nenhuma NF com 2 ou mais CT-e ainda na cobrança por validar.</td></tr>';
+    body.innerHTML = '<tr><td colspan="15" class="empty">Nenhuma NF com 2 ou mais CT-e ainda na cobrança por validar.</td></tr>';
     return;
   }
   body.innerHTML = list.map(x => {
@@ -6448,12 +6631,15 @@ function renderOverchargePanel() {
       <td class="right" style="color:${r.excesso > 0.5 ? '#b3261e' : 'inherit'}">${fmtMoney(r.excesso)}</td>
       <td class="right">${fmtPct(r.pct)}</td>
       <td><span class="badge ${meta.cls || ''}">${meta.label || r.status || ''}</span></td>
+      <td>${cteMotivoStackHtml(x)}</td>
       ${nfVerdictCellsHtml(r.nf)}
     </tr>`;
   }).join('');
   bindNfOkInputs(body);
+  bindCteValInputs(body);
   body.querySelectorAll('tr.row-clickable').forEach(tr => {
-    tr.addEventListener('click', () => {
+    tr.addEventListener('click', e => {
+      if (e.target.closest('input,label,button,select,textarea')) return;
       $('searchNF').value = tr.dataset.nf;
       switchCteSub('detalhe');
       renderTable();
@@ -6480,7 +6666,11 @@ function overchargeExportRows(list) {
       '% pago': r.pct,
       'CT-e em 2 quinzenas': r.qzDup,
       'Estado NF': (statusMeta[r.status] || {}).label || r.status,
-      'Validação': nfVerdictLabel(effectiveVerdictForNf(x.nf, x.temDevolucao, x))
+      'Validação': nfVerdictLabel(effectiveVerdictForNf(x.nf, x.temDevolucao, x)),
+      'Motivo Unilog': billedCtesOf(x).map(c => {
+        const m = String(c.motivoUnilog || '').trim();
+        return m ? `${c.numCte || ''}: ${m}` : (c.numCte || '');
+      }).filter(Boolean).join(' | ')
     };
   });
 }
@@ -6746,6 +6936,7 @@ function nfVerdictOf(entry) {
 function nfVerdictLabel(v) {
   if (v === 'ok') return 'OK';
   if (v === 'ko') return 'KO';
+  if (v === 'parcial') return 'Validado parcial';
   return 'Por validar';
 }
 
@@ -6761,11 +6952,13 @@ function respFromVerdict(verdict) {
   return '';
 }
 
-/** Explicit OK/KO, or — for devoluções — Delta→OK e Unilog→KO (inclui ajuste hardcoded). */
+/** Explicit OK/KO, or CT-e Validado/Rejeitado, or — for devoluções — Delta→OK e Unilog→KO. */
 function effectiveVerdictForNf(nf, temDevolucao, rec) {
   const v = nfVerdictOf(getNfOk(nf));
   if (v) return v;
   const x = rec && rec.ctes ? rec : findNfRec(nf);
+  const cteV = verdictFromCteValidacao(x);
+  if (cteV) return cteV;
   const resp = effectiveRespForNf(nf, x);
   if (temDevolucao || resp === 'Delta') return verdictFromResp(resp);
   return '';
@@ -6794,6 +6987,36 @@ function syncAllDevRespVerdicts() {
   if (changed) currentNFs.forEach(settleAceite);
 }
 
+function normalizeCteValMap(ctes) {
+  const out = {};
+  if (!ctes || typeof ctes !== 'object') return out;
+  Object.keys(ctes).forEach(k => {
+    const c = ctes[k];
+    if (!c || typeof c !== 'object') return;
+    const validacao = c.validacao === 'validado' || c.validacao === 'rejeitado' ? c.validacao : '';
+    const motivo = String(c.motivo || '');
+    if (!validacao && !motivo.trim()) return;
+    out[k] = {
+      validacao,
+      motivo,
+      numCte: c.numCte != null ? String(c.numCte) : '',
+      updatedAt: c.updatedAt || new Date().toISOString()
+    };
+  });
+  return out;
+}
+
+function hasCteValData(entry) {
+  return Object.keys(normalizeCteValMap(entry?.ctes)).length > 0;
+}
+
+function patchCteValPersist(nf, cteKey, patch) {
+  if (!nf || !cteKey) return;
+  const cur = getNfOk(nf)?.ctes || {};
+  const prev = cur[cteKey] || {};
+  setNfOk(nf, { ctes: { [cteKey]: { ...prev, ...patch } } });
+}
+
 function normalizeNfOkEntry(e, nf) {
   const verdict = nfVerdictOf(e);
   return {
@@ -6801,6 +7024,7 @@ function normalizeNfOkEntry(e, nf) {
     verdict,
     ok: verdict === 'ok',
     nota: e?.nota || '',
+    ctes: normalizeCteValMap(e?.ctes),
     updatedAt: e?.updatedAt || new Date().toISOString()
   };
 }
@@ -6838,7 +7062,7 @@ function setNfOk(nf, patch) {
   const k = normNFKey(nf);
   if (!k) return;
   const map = nfOkByCo[co] || (nfOkByCo[co] = {});
-  const cur = normalizeNfOkEntry(map[k] || { nf: String(nf), verdict: '', nota: '' }, nf);
+  const cur = normalizeNfOkEntry(map[k] || { nf: String(nf), verdict: '', nota: '', ctes: {} }, nf);
   const next = { ...cur, ...patch, nf: String(nf), updatedAt: new Date().toISOString() };
   if ('verdict' in patch) {
     next.verdict = patch.verdict === 'ok' || patch.verdict === 'ko' ? patch.verdict : '';
@@ -6847,6 +7071,8 @@ function setNfOk(nf, patch) {
     next.verdict = patch.ok ? 'ok' : (cur.verdict === 'ko' ? 'ko' : '');
     next.ok = next.verdict === 'ok';
   }
+  if ('ctes' in patch) next.ctes = normalizeCteValMap({ ...(cur.ctes || {}), ...patch.ctes });
+  else next.ctes = cur.ctes || {};
   map[k] = next;
   (nfOkDirty[co] || (nfOkDirty[co] = new Set())).add(k);
   setNfOkStatus('A guardar…', null);
@@ -6871,10 +7097,10 @@ async function flushNfOk() {
         const local = nfOkByCo[co] || {};
         keys.forEach(k => {
           const e = local[k] ? normalizeNfOkEntry(local[k], local[k].nf) : null;
-          if (!e || (!nfVerdictOf(e) && !String(e.nota || '').trim())) delete entries[k];
+          if (!e || (!nfVerdictOf(e) && !String(e.nota || '').trim() && !hasCteValData(e))) delete entries[k];
           else entries[k] = e;
         });
-        const json = JSON.stringify({ version: 2, company: co, updatedAt: new Date().toISOString(), entries });
+        const json = JSON.stringify({ version: 3, company: co, updatedAt: new Date().toISOString(), entries });
         const n = Object.keys(entries).length;
         await upsertExcelB64ForCompany(co, NF_OK_SLOT, `validacao_custo_${n}_nf.json`,
           arrayBufferToBase64(new TextEncoder().encode(json).buffer));
@@ -6900,6 +7126,9 @@ function custoOkBadge(x) {
   if (x?.custoOk) {
     const nota = getNfOk(x.nf)?.nota || '';
     return ` <span class="badge b-ok" title="${fteEscAttr(nota ? 'OK: ' + nota : 'Custo válido — fora do não esperado')}">OK</span>`;
+  }
+  if (x?.verdictParcial) {
+    return ` <span class="badge b-parcial" title="Validado parcial — CT-e rejeitados a enviar à Unilog">OK+KO</span>`;
   }
   if (x?.custoKo) {
     const nota = getNfOk(x.nf)?.nota || '';
@@ -7018,17 +7247,19 @@ const UNILOG_CLAIM_COLUMNS = [
   { key: 'diff', label: 'Não esperado', type: 'number', right: true },
   { key: 'verdictLabel', label: 'Validação', type: 'string' },
   { key: 'nota', label: 'Observação', type: 'string' },
+  { key: 'motivoCte', label: 'Motivo Unilog', type: 'string' },
   { key: 'custoOk', label: 'OK', type: 'number', right: true },
   { key: 'custoKo', label: 'KO', type: 'number', right: true }
 ];
 
 function unilogClaimRowData(x) {
   const e = getNfOk(x.nf);
-  const v = nfVerdictOf(e);
+  const v = effectiveVerdictForNf(x.nf, x.temDevolucao, x);
   return {
     x, nf: x.nf, dtNF: x.dtNF, cliente: x.cliente || '', transportador: x.transportador || '',
     modalidade: x.modalidade || '', pago: x.pago, esperado: x.esperado, diff: x.diff,
     verdict: v, verdictLabel: nfVerdictLabel(v), nota: e?.nota || '',
+    motivoCte: cteMotivoSortKey(x),
     custoOk: x.custoOk || 0, custoKo: x.custoKo || 0
   };
 }
@@ -7074,10 +7305,12 @@ function renderUnilogClaimPanel() {
     <td class="right">${fmtMoney(r.esperado)}</td>
     <td class="right" style="color:#b3261e">${fmtMoney(r.diff)}</td>
     <td>${r.verdictLabel}</td>
-    <td><input type="text" class="nf-ok-nota" data-nf="${fteEscAttr(r.nf)}" value="${fteEscAttr(r.nota)}" placeholder="Motivo…"></td>
+    <td><input type="text" class="nf-ok-nota" data-nf="${fteEscAttr(r.nf)}" value="${fteEscAttr(r.nota)}" placeholder="Observação NF…"></td>
+    <td>${cteMotivoStackHtml(r.x, { onlyRejeitado: true })}</td>
     ${nfVerdictCellsHtml(r.nf, r.verdict)}
   </tr>`).join('');
   bindNfOkInputs(body);
+  bindCteValInputs(body);
   body.querySelectorAll('tr.row-clickable').forEach(tr => {
     tr.addEventListener('click', e => {
       if (e.target.closest('input,label,button,select,textarea')) return;
@@ -7106,8 +7339,10 @@ function exportUnilogClaimWorkbook() {
       'Pago': x.pago,
       'Esperado (6%+imp.)': x.esperado,
       'Não esperado': x.diff,
-      'Validação': nfVerdictLabel(nfVerdictOf(e)),
+      'Validação': nfVerdictLabel(nfVerdictOf(e) || effectiveVerdictForNf(x.nf, x.temDevolucao, x)),
       'Observação': e?.nota || '',
+      'Motivo Unilog': billedCtesOf(x).filter(c => String(c.motivoUnilog || '').trim() || cteValidacaoOf(c) === 'rejeitado')
+        .map(c => `${c.numCte || ''}: ${String(c.motivoUnilog || '').trim() || (cteValidacaoOf(c) === 'rejeitado' ? 'Rejeitado' : '')}`).join(' | '),
       'Estado NF': (statusMeta[x.status] || {}).label || x.status,
       'Motivo': x.motivo || ''
     };
@@ -7676,6 +7911,8 @@ const CATEGORY_META = {
   min: { title: 'Acima do esperado', cls: 'b-min' },
   dev: { title: 'Com devolução', cls: 'b-dev' },
   flag: { title: '⚠️ Sem devolução — investigar', cls: 'b-flag' },
+  parcial: { title: 'Validado parcial (OK+KO)', cls: 'b-parcial' },
+  ko: { title: 'KO — a reclamar Unilog', cls: 'b-ko' },
   low: { title: 'Abaixo do esperado', cls: 'b-low' }
 };
 
@@ -7770,6 +8007,8 @@ const statusMeta = {
   min: { cls: 'b-min', label: 'Acima do esperado' },
   dev: { cls: 'b-dev', label: 'Com devolução' },
   flag: { cls: 'b-flag', label: '⚠️ Investigar' },
+  parcial: { cls: 'b-parcial', label: 'Validado parcial' },
+  ko: { cls: 'b-ko', label: 'KO' },
   low: { cls: 'b-low', label: 'Abaixo' }
 };
 
@@ -7798,7 +8037,7 @@ function renderTable() {
     const cls = 'row-clickable'
       + (x.sapValorMismatch ? ' nf-val-mismatch' : '')
       + (x.sapMissing ? ' nf-sap-missing' : '');
-    parts.push(`<tr class="${cls}" data-nf-i="${i}">
+    parts.push(`<tr class="${cls}" data-nf-i="${i}" data-nf="${fteEscAttr(x.nf)}">
       <td>${x.nf}${qzDupBadge(x)}${qzForaBadge(x)}${freteMinBadge(x)}${overchargeBadge(x)}${devExpBadge(x)}${devDeltaBadge(x)}${custoOkBadge(x)}${cobrancaBadge(x)}</td>
       <td>${fmtDate(x.dtNF)}</td>
       <td>${x.cliente || '-'}</td>
@@ -7845,11 +8084,12 @@ function toggleDetail(tr, x) {
   const ctesRows = x.ctes.map(c => {
     const valCell = multi ? `<td class="cte-val-cell">
       <div class="cte-val-btns">
-        <button type="button" class="cte-val-btn ok${c.validacao === 'validado' ? ' active' : ''}" data-nf="${x.nf}" data-key="${c.cteKey}" data-val="validado">✓ Validar</button>
-        <button type="button" class="cte-val-btn no${c.validacao === 'rejeitado' ? ' active' : ''}" data-nf="${x.nf}" data-key="${c.cteKey}" data-val="rejeitado">✗ Rejeitar</button>
+        <button type="button" class="cte-val-btn ok${c.validacao === 'validado' ? ' active' : ''}" data-nf="${fteEscAttr(x.nf)}" data-key="${fteEscAttr(c.cteKey)}" data-val="validado">✓ Validar</button>
+        <button type="button" class="cte-val-btn no${c.validacao === 'rejeitado' ? ' active' : ''}" data-nf="${fteEscAttr(x.nf)}" data-key="${fteEscAttr(c.cteKey)}" data-val="rejeitado">✗ Rejeitar</button>
       </div>
       <span class="cte-val-lbl ${c.validacao}">${c.validacao === 'validado' ? 'Validado' : (c.validacao === 'rejeitado' ? 'Rejeitado' : 'Pendente')}</span>
     </td>` : '';
+    const motivoCell = `<td class="cte-motivo-cell">${cteMotivoInputHtml(x.nf, c)}</td>`;
     const diffColor = c.diff > 0.5 ? '#b3261e' : (c.diff < -0.5 ? '#555' : 'inherit');
     const alsoIn = c.qzAlsoIn?.length
       ? ` <span class="badge b-qzdup" title="Também faturado em: ${c.qzAlsoIn.map(w => `${w.quinzenaLabel || w.quinzenaKey} (${fmtMoney(w.pago)})`).join(', ').replace(/"/g, '&quot;')}">2 quinzenas</span>`
@@ -7873,10 +8113,11 @@ function toggleDetail(tr, x) {
       <td class="right">${fmtPct(c.pct)}</td>
       <td class="right" style="color:${diffColor}">${fmtMoney(c.diff)}</td>
       <td class="cte-explicacao">${c.explicacao || '-'}</td>
-      ${valCell}
+      ${valCell}${motivoCell}
     </tr>`;
   }).join('');
   const valHead = multi ? '<th>Validação</th>' : '';
+  const motivoHead = '<th>Motivo</th>';
   const costLine = `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">Esperado ${fmtMoney(x.esperado)} · Válido ${fmtMoney(x.aceite || 0)}${x.aceite > 0.005 ? ` (mín ${fmtMoney(x.aceiteMin || 0)} · TDE ${fmtMoney(x.aceiteTde || 0)} · dev. Delta ${fmtMoney(x.aceiteDevDelta || 0)} · validado ${fmtMoney(x.aceiteManual || 0)})` : ''} · Não esperado <span style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)}</span></p>`;
   const summaryExtra = x.nCte === 1
     ? costLine
@@ -7892,7 +8133,7 @@ function toggleDetail(tr, x) {
   const verdict = effectiveVerdictForNf(x.nf, x.temDevolucao, x);
   const okBlock = `<p class="nf-ok-edit" style="margin:0 0 8px;font-size:11px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ok"${verdict === 'ok' ? ' checked' : ''}> OK${x.temDevolucao ? ' <span class="muted" style="font-weight:400">(Delta)</span>' : ''}</label>
-      <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ko"${verdict === 'ko' ? ' checked' : ''}> KO${x.temDevolucao ? ' <span class="muted" style="font-weight:400">(Unilog)</span>' : ''}</label>
+      <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ko"${verdict === 'ko' || verdict === 'parcial' ? ' checked' : ''}> KO${x.temDevolucao ? ' <span class="muted" style="font-weight:400">(Unilog)</span>' : ''}${verdict === 'parcial' ? ' <span class="muted" style="font-weight:400">(parcial)</span>' : ''}</label>
       <input type="text" class="nf-ok-nota" data-nf="${fteEscAttr(x.nf)}" value="${fteEscAttr(okEntry?.nota || '')}" placeholder="${x.temDevolucao ? 'Nota da devolução…' : 'Ex.: carga aérea / a reclamar'}">
       <span class="fte-ok-status muted"></span></p>`;
   const respEntry = x.temDevolucao ? getNfResp(x.nf) : null;
@@ -7910,21 +8151,13 @@ function toggleDetail(tr, x) {
     ${sapBlock}
     ${summaryExtra}
     <table class="cte-detail-table"><thead><tr>
-      <th>Nº CT-e</th><th>Data CT-e</th><th>Tipo Op.</th><th>Devolução</th><th>Peso</th><th>Pago</th><th>% NF</th><th>Δ vs esperado</th><th>Explicação</th>${valHead}
+      <th>Nº CT-e</th><th>Data CT-e</th><th>Tipo Op.</th><th>Devolução</th><th>Peso</th><th>Pago</th><th>% NF</th><th>Δ vs esperado</th><th>Explicação</th>${valHead}${motivoHead}
     </tr></thead><tbody>${ctesRows}</tbody></table>
   </div></td>`;
   tr.parentNode.insertBefore(dr, tr.nextSibling);
   bindNfRespInputs(dr);
   bindNfOkInputs(dr);
-  if (multi) {
-    dr.querySelectorAll('.cte-val-btn').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        setCteValidacao(btn.dataset.nf, btn.dataset.key, btn.dataset.val);
-        reopenNfDetail(btn.dataset.nf);
-      });
-    });
-  }
+  bindCteValInputs(dr);
 }
 
 function nfsFromDetalhe(rows) {
@@ -11312,5 +11545,109 @@ window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
     } else console.debug('[Fretes] Delta CT-e OK checks OK');
   } catch (err) {
     console.warn('[Fretes] Delta CT-e OK checks threw', err);
+  }
+})();
+
+(function _debugCteValAndDevOvercharge() {
+  try {
+    const esperado = cteEsperado(60866.25);
+    const recMix = buildNfRecord({
+      nf: '968851', valorNF: 60866.25, temDevolucao: false,
+      ctes: [
+        { numCte: '1694209', pago: 4114.90, validacao: 'validado' },
+        { numCte: '1694825', pago: 2057.45, validacao: 'rejeitado', motivoUnilog: 'CT-e extra' }
+      ]
+    });
+    const mixOk = recMix.status === 'parcial'
+      && recMix.custoOk !== 1 && recMix.custoKo === 1
+      && Math.abs(recMix.diff - 2057.45) < 0.05
+      && !nfIsOverchargeSuspect(recMix)
+      && unilogClaimNFs([recMix]).length === 1;
+
+    const recAllVal = buildNfRecord({
+      nf: '968852', valorNF: 60866.25, temDevolucao: false,
+      ctes: [
+        { numCte: '1694209', pago: 4114.90, validacao: 'validado' },
+        { numCte: '1694825', pago: 2057.45, validacao: 'validado' }
+      ]
+    });
+    const allValOk = recAllVal.status === 'ok' && recAllVal.custoOk === 1 && recAllVal.diff <= 0.5
+      && !nfIsOverchargeSuspect(recAllVal) && !unilogClaimNFs([recAllVal]).length;
+
+    const recAllRej = buildNfRecord({
+      nf: '968853', valorNF: 60866.25, temDevolucao: false,
+      ctes: [
+        { numCte: '1694209', pago: 4114.90, validacao: 'rejeitado' },
+        { numCte: '1694825', pago: 2057.45, validacao: 'rejeitado' }
+      ]
+    });
+    const allRejOk = recAllRej.status === 'ko' && recAllRej.custoKo === 1 && recAllRej.custoOk !== 1
+      && recAllRej.diff > 0.5 && !nfIsOverchargeSuspect(recAllRej)
+      && unilogClaimNFs([recAllRej]).length === 1;
+
+    const recPend = buildNfRecord({
+      nf: '968854', valorNF: 60866.25, temDevolucao: false,
+      ctes: [
+        { numCte: '1694209', pago: 4114.90, validacao: 'validado' },
+        { numCte: '1694825', pago: 2057.45 }
+      ]
+    });
+    const pendOk = recPend.status === 'flag' && nfIsOverchargeSuspect(recPend);
+
+    const co = fteCompany();
+    const kUni = normNFKey('107131');
+    const kDel = normNFKey('107132');
+    const kPor = normNFKey('107133');
+    nfRespByCo[co] = nfRespByCo[co] || {};
+    nfRespByCo[co][kUni] = { nf: '107131', resp: 'Unilog', nota: 'teste' };
+    nfRespByCo[co][kDel] = { nf: '107132', resp: 'Delta', nota: 'teste' };
+    nfRespByCo[co][kPor] = { nf: '107133', resp: '', nota: '' };
+
+    const recUni = buildNfRecord({
+      nf: '107131', valorNF: 10000, temDevolucao: true,
+      ctes: [
+        { numCte: '320576', pago: esperado, devolucao: false },
+        { numCte: '1745896', pago: esperado, devolucao: true }
+      ]
+    });
+    const uniOk = recUni.status === 'dev' && recUni.custoKo === 1 && recUni.custoOk !== 1
+      && !nfIsOverchargeSuspect(recUni)
+      && unilogClaimNFs([recUni]).length === 1
+      && recUni.diff > 0.5;
+
+    const recDel = buildNfRecord({
+      nf: '107132', valorNF: 10000, temDevolucao: true,
+      ctes: [
+        { numCte: '320576', pago: esperado, devolucao: false },
+        { numCte: '1745896', pago: esperado, devolucao: true }
+      ]
+    });
+    const delOk = recDel.custoOk === 1 && !nfIsOverchargeSuspect(recDel)
+      && !unilogClaimNFs([recDel]).length
+      && recDel.diff <= 0.5
+      && recDel.aceiteDevDelta > 0.5;
+
+    const recPor = buildNfRecord({
+      nf: '107133', valorNF: 10000, temDevolucao: true,
+      ctes: [
+        { numCte: '320576', pago: esperado, devolucao: false },
+        { numCte: '1745896', pago: esperado, devolucao: true }
+      ]
+    });
+    const porOk = recPor.status === 'dev' && nfIsOverchargeSuspect(recPor)
+      && unilogClaimNFs([recPor]).length === 1;
+
+    delete nfRespByCo[co][kUni];
+    delete nfRespByCo[co][kDel];
+    delete nfRespByCo[co][kPor];
+
+    if (!mixOk || !allValOk || !allRejOk || !pendOk || !uniOk || !delOk || !porOk) {
+      console.warn('[Fretes] CT-e validação / devolução overcharge checks failed', {
+        mixOk, allValOk, allRejOk, pendOk, uniOk, delOk, porOk,
+        recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor
+      });
+    } else console.debug('[Fretes] CT-e validação / devolução overcharge OK');
+  } catch (err) {
+    console.warn('[Fretes] CT-e validação checks threw', err);
   }
 })();
