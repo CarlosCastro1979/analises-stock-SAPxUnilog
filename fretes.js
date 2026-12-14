@@ -1,5 +1,5 @@
-// fretes.js v1.8.136 — CT-e inválidos Unilog fora da cobrança (aba NF não validadas)
-const FRETES_JS_VERSION = '1.8.136';
+// fretes.js v1.8.137 — CT-e inválidos Unilog fora da cobrança e de «Possível cobrança a mais»
+const FRETES_JS_VERSION = '1.8.137';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4452,7 +4452,7 @@ const CTE_FRETE_MIN_UF = {
 };
 
 /**
- * Ajustes de cobrança reconhecidos pela Unilog (v1.8.136).
+ * Ajustes de cobrança reconhecidos pela Unilog (v1.8.137).
  * — Transferências: CT-e a retirar da fatura (listados na aba «NF não validadas…»).
  * — CT-e inválidos: Num. CTE classificados pela Unilog como não validados/aprovados.
  * — Anomalias SAP: desconto que zera o saldo das NFs pequenas.
@@ -4475,8 +4475,15 @@ const FTE_COBRANCA_EXCL_CTE = new Set([
 ]);
 
 function normCteExclKey(numCte) {
-  const raw = String(numCte ?? '').trim();
+  if (numCte == null || numCte === '') return '';
+  if (typeof numCte === 'number' && Number.isFinite(numCte)) return String(Math.round(numCte));
+  const raw = String(numCte).trim();
   if (!raw) return '';
+  const compact = raw.replace(/\s/g, '');
+  const asNum = Number(compact.replace(',', '.'));
+  if (Number.isFinite(asNum) && asNum > 0 && Math.abs(asNum - Math.round(asNum)) < 1e-6) {
+    return String(Math.round(asNum));
+  }
   const digits = raw.replace(/\D/g, '');
   return digits.replace(/^0+(?=\d)/, '') || digits || raw;
 }
@@ -4485,6 +4492,24 @@ function isCteInvalidUnilog(numCte) {
   const k = normCteExclKey(numCte);
   if (!k) return false;
   return FTE_COBRANCA_EXCL_CTE.has(k) || FTE_COBRANCA_EXCL_CTE.has(String(numCte ?? '').trim());
+}
+
+function isCteForaCobranca(c) {
+  if (!c) return false;
+  if (c.cobrancaExcluir) return true;
+  return isCteInvalidUnilog(c.numCte);
+}
+
+function billedCtesOf(x) {
+  return (x?.ctes || []).filter(c => !isCteForaCobranca(c));
+}
+
+/** Suspeita de cobrança a mais só com CT-e ainda válidos (inválidos Unilog saem). */
+function nfIsOverchargeSuspect(x) {
+  if (!x || x.cobrancaExcluir || x.temDevolucao) return false;
+  const billed = billedCtesOf(x).filter(c => num(c.pago) > 0);
+  if (billed.length < 2) return false;
+  return !!aggregateNfPago(billed, x.valorNF ?? x.valorUnilog).identicalDistinct;
 }
 
 /** Valor retirado da cobrança = pago com impostos Unilog (já gross-up 11,25% no pipeline; senão aplica). */
@@ -4725,10 +4750,13 @@ function buildNfRecord(g) {
   const exclRaw = ctesRaw.filter(c => c.cobrancaExcluir);
   const billedRaw = ctesRaw.filter(c => !c.cobrancaExcluir);
   const allCteExcl = exclRaw.length > 0 && billedRaw.length === 0;
-  // Classificação / pago: só CT-e ainda na cobrança. Se todos inválidos, agrega vazio → pago 0.
-  const sourceForCount = billedRaw.length ? billedRaw : ctesRaw;
+  // Classificação / pago / cobrança a mais: só CT-e ainda válidos. Qtd do ficheiro não pode
+  // inflar nCte com os inválidos (senão 1 CT-e restante parece multi e fica na lista a mais).
   const nCteAll = resolveNfCteCount(ctesRaw, g.qtdCteFromSource);
-  const nCte = resolveNfCteCount(sourceForCount, g.qtdCteFromSource);
+  const qtdBilled = exclRaw.length
+    ? Math.max(0, num(g.qtdCteFromSource) - exclRaw.length)
+    : g.qtdCteFromSource;
+  const nCte = billedRaw.length ? resolveNfCteCount(billedRaw, qtdBilled) : 0;
   const ctes = ctesRaw.map((c, i) => {
     const a = analyzeCteEntry(c, i, g.valorNF, nCteAll);
     a.cobrancaExcluir = !!c.cobrancaExcluir;
@@ -4750,7 +4778,7 @@ function buildNfRecord(g) {
   let freteMinBase = 0;
   const uf = normUf(g.uf) || normUf((ctes.find(c => c.uf) || {}).uf);
   // Several distinct CT-e with the same pago (each ~6% + imp. of the whole NF) — no devolução to explain it.
-  const overchargeFlag = !!(identicalDistinct && nCte >= 2 && !g.temDevolucao);
+  const overchargeFlag = !!(identicalDistinct && nCte >= 2 && !g.temDevolucao && !allCteExcl);
   const overchargeEach = overchargeFlag ? num(billedCtes.find(c => num(c.pago) > 0)?.pago) : 0;
   // Same pattern with a devolução: each return needs a responsible party (Delta or Unilog).
   const devExplainFlag = !!(identicalDistinct && nCte >= 2 && g.temDevolucao);
@@ -5582,7 +5610,7 @@ function nfExportRow(x) {
     'CT-e em 2 quinzenas': x.qzDupCount || 0,
     'Valor repetido (2ª quinzena)': x.qzDupPago || 0,
     'CT-e fora da quinzena': x.qzForaCount || 0,
-    'Possível cobrança a mais': x.overchargeFlag ? 'Sim' : 'Não',
+    'Possível cobrança a mais': nfIsOverchargeSuspect(x) ? 'Sim' : 'Não',
     'Devolução por explicar': x.devExplainFlag ? 'Sim' : 'Não',
     'Responsabilidade devolução': x.temDevolucao ? nfRespLabel(getNfResp(x.nf)?.resp) : '',
     'Nota devolução': x.temDevolucao ? (getNfResp(x.nf)?.nota || '') : '',
@@ -5777,7 +5805,7 @@ function getFilteredNFs() {
   if (sapMissingF) list = list.filter(x => x.sapMissing);
   if (qzDupF) list = list.filter(x => x.qzDupCount > 0);
   if (qzForaF) list = list.filter(x => x.qzForaCount > 0);
-  if (overchargeF) list = list.filter(x => x.overchargeFlag);
+  if (overchargeF) list = list.filter(nfIsOverchargeSuspect);
   if (devExpF) list = list.filter(x => x.devExplainFlag);
   if (oneAboveF) list = list.filter(x => x.nCte === 1 && num(x.diff) > 0.5);
   if (multiAboveF) list = list.filter(x => x.nCte > 1 && num(x.diff) > 0.5);
@@ -6147,7 +6175,7 @@ function exportQzDupWorkbook() {
 }
 
 function overchargeNFs(list = currentNFs) {
-  return (list || []).filter(x => x.overchargeFlag);
+  return (list || []).filter(nfIsOverchargeSuspect);
 }
 
 function freteMinBadge(x) {
@@ -6170,8 +6198,9 @@ function cobrancaBadge(x) {
 }
 
 function overchargeBadge(x) {
-  if (!x?.overchargeFlag) return '';
-  return ` <span class="badge b-overcharge" title="${x.nCte} CT-e distintos com o mesmo valor (${fmtMoney(x.overchargeEach)} cada) — possível cobrança a mais; excesso ${fmtMoney(x.diff)}">💰 a mais?</span>`;
+  if (!nfIsOverchargeSuspect(x)) return '';
+  const billedN = billedCtesOf(x).filter(c => num(c.pago) > 0).length;
+  return ` <span class="badge b-overcharge" title="${billedN || x.nCte} CT-e distintos com o mesmo valor (${fmtMoney(x.overchargeEach)} cada) — possível cobrança a mais; excesso ${fmtMoney(x.diff)}">💰 a mais?</span>`;
 }
 
 function overchargeKpiHtml() {
@@ -6192,12 +6221,12 @@ function updateOverchargeTabCount() {
 }
 
 function overchargeRowData(x) {
-  const ctes = (x.ctes || []).filter(c => num(c.pago) > 0);
+  const ctes = billedCtesOf(x).filter(c => num(c.pago) > 0);
   return {
     nf: x.nf, cliente: x.cliente || '', transportador: x.transportador || '',
     numCtes: ctes.map(c => c.numCte).join(', '),
     pagoEach: ctes.map(c => fmtMoney(num(c.pago))).join(' · '),
-    nCte: x.nCte, valorNF: x.valorUnilog ?? x.valorNF,
+    nCte: ctes.length || x.nCte, valorNF: x.valorUnilog ?? x.valorNF,
     pago: x.pago, esperado: x.esperado, excesso: x.diff, pct: x.pct,
     qzDup: x.qzDupCount || 0, status: x.status
   };
@@ -6251,7 +6280,7 @@ function overchargeExportRows(list) {
       'Cliente': r.cliente,
       'Transportador': r.transportador,
       'Nº CT-e': r.numCtes,
-      'Pago por CT-e': (x.ctes || []).filter(c => num(c.pago) > 0).map(c => num(c.pago).toFixed(2)).join('; '),
+      'Pago por CT-e': billedCtesOf(x).filter(c => num(c.pago) > 0).map(c => num(c.pago).toFixed(2)).join('; '),
       'Qtd CT-e': r.nCte,
       'Valor NF': r.valorNF,
       'Total pago': r.pago,
@@ -7448,8 +7477,11 @@ function toggleDetail(tr, x) {
     const fora = c.qzForaQz
       ? ` <span class="badge b-qzdup" style="background:#e0f2fe;color:#075985" title="Dt CTE em ${c.qzForaQz.label}, faturado em ${(c.qzFirst?.quinzenaLabel || '?').replace(/"/g, '&quot;')}">fora da quinzena</span>`
       : '';
+    const inval = isCteForaCobranca(c)
+      ? ` <span class="badge b-low" title="CT-e não validado/aprovado pela Unilog — fora da cobrança e de «Possível cobrança a mais»">não validado Unilog</span>`
+      : '';
     return `<tr class="cte-row${c.validacao !== 'pendente' ? ' cte-row-' + c.validacao : ''}">
-      <td>${c.numCte || '-'}${alsoIn}${fora}</td>
+      <td>${c.numCte || '-'}${alsoIn}${fora}${inval}</td>
       <td>${c.dtCte ? new Date(c.dtCte).toLocaleDateString('pt-BR') : '-'}</td>
       <td>${c.tipoOp || '-'}</td>
       <td>${c.devolucao ? 'Sim' : 'Não'}</td>
@@ -8953,13 +8985,17 @@ function exclInvalidCtePagoFromB2b(b2bRows, keyFn) {
   const seen = new Set();
   let total = 0;
   const byKey = keyFn ? {} : null;
-  (b2bRows || []).forEach(r => {
+  (b2bRows || []).forEach((r, ri) => {
     const periodKey = keyFn ? (keyFn(r) || 'sem') : '';
+    const fileKey = r.quinzenaKey || r.fileName || String(ri);
+    const nfKey = r.nfKey || normNFKey(r.nf) || '';
     (r.ctes || []).forEach(c => {
       if (!isCteInvalidUnilog(c.numCte)) return;
       const cteK = normCteExclKey(c.numCte) || qzCteNumKey(c);
-      const dedup = periodKey ? `${periodKey}|${cteK}` : cteK;
-      if (!cteK || seen.has(dedup)) return;
+      if (!cteK) return;
+      // Uma ocorrência por ficheiro/quinzena (CT-e em 2 QZ = 2 cobranças a retirar).
+      const dedup = `${fileKey}|${nfKey}|${cteK}`;
+      if (seen.has(dedup)) return;
       seen.add(dedup);
       const v = ctePagoRetiradoComImpostos(c);
       total += v;
@@ -8973,19 +9009,20 @@ function cteGrandTotalsFromNFs() {
   if (!hasConciliacaoCte()) {
     return { nfCount: 0, totalValorNF: 0, totalPago: 0, totalCte: 0 };
   }
+  const billedNfs = currentNFs.filter(x => !isForaCobranca(x));
   if (currentSummary) {
     return {
       nfCount: currentSummary.totalNF,
       totalValorNF: currentSummary.totalValorNF,
       totalPago: currentSummary.totalPago,
-      totalCte: currentNFs.reduce((s, x) => s + (x.nCte || 0), 0)
+      totalCte: billedNfs.reduce((s, x) => s + (x.nCte || 0), 0)
     };
   }
   return {
-    nfCount: currentNFs.length,
-    totalValorNF: currentNFs.reduce((s, x) => s + x.valorNF, 0),
-    totalPago: currentNFs.reduce((s, x) => s + x.pago, 0),
-    totalCte: currentNFs.reduce((s, x) => s + (x.nCte || 0), 0)
+    nfCount: billedNfs.length,
+    totalValorNF: billedNfs.reduce((s, x) => s + x.valorNF, 0),
+    totalPago: billedNfs.reduce((s, x) => s + x.pago, 0),
+    totalCte: billedNfs.reduce((s, x) => s + (x.nCte || 0), 0)
   };
 }
 
@@ -10760,3 +10797,44 @@ window.FretesSAP = {
 };
 window.fteNeedsCloudReload = fteNeedsCloudReload;
 window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
+
+(function _debugInvalidCteExcl() {
+  try {
+    const samples = ['100849', 100849, '0100849', '100.849', '88567'];
+    const okMatch = samples.every(isCteInvalidUnilog) && !isCteInvalidUnilog('88225') && !isCteInvalidUnilog('88226');
+    const recDrop = buildNfRecord({
+      nf: 'TEST-OC-DROP', valorNF: 10000, temDevolucao: false,
+      ctes: [{ numCte: '88567', pago: 676.06 }, { numCte: '88225', pago: 676.06 }]
+    });
+    const dropped = !recDrop.overchargeFlag && !nfIsOverchargeSuspect(recDrop) && recDrop.nCte === 1;
+    const recKeep = buildNfRecord({
+      nf: 'TEST-OC-KEEP', valorNF: 10000, temDevolucao: false,
+      ctes: [{ numCte: '88225', pago: 676.06 }, { numCte: '88226', pago: 676.06 }]
+    });
+    const kept = recKeep.overchargeFlag && nfIsOverchargeSuspect(recKeep);
+    const recAllInv = buildNfRecord({
+      nf: 'TEST-OC-ALL', valorNF: 10000, temDevolucao: false,
+      ctes: [{ numCte: '88567', pago: 676.06 }, { numCte: '88521', pago: 676.06 }]
+    });
+    const allOut = !!recAllInv.cobrancaExcluir && !nfIsOverchargeSuspect(recAllInv);
+    const recStay = buildNfRecord({
+      nf: 'TEST-OC-STAY', valorNF: 10000, temDevolucao: false,
+      ctes: [
+        { numCte: '88567', pago: 676.06 },
+        { numCte: '88225', pago: 676.06 },
+        { numCte: '88226', pago: 676.06 }
+      ]
+    });
+    const stayNums = billedCtesOf(recStay).map(c => String(c.numCte));
+    const stayed = nfIsOverchargeSuspect(recStay) && recStay.nCte === 2
+      && stayNums.includes('88225') && stayNums.includes('88226') && !stayNums.includes('88567');
+    const tax = ctePagoRetiradoComImpostos({ pago: 100, taxGrossed: false });
+    const taxOk = Math.abs(tax - 100 * CTE_TAX_GROSSUP) < 0.001;
+    const taxAlreadyOk = Math.abs(ctePagoRetiradoComImpostos({ pago: 112.676 }) - 112.676) < 0.001;
+    if (!okMatch || !dropped || !kept || !allOut || !stayed || !taxOk || !taxAlreadyOk) {
+      console.warn('[Fretes] invalid CT-e excl checks failed', { okMatch, dropped, kept, allOut, stayed, taxOk, taxAlreadyOk, recDrop, recKeep, recAllInv, recStay });
+    } else console.debug('[Fretes] invalid CT-e excl OK');
+  } catch (err) {
+    console.warn('[Fretes] invalid CT-e excl checks threw', err);
+  }
+})();
