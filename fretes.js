@@ -1,5 +1,5 @@
-// fretes.js v1.8.140 — CT-e inválidos Unilog fora de toda a cobrança (valor oficial) + aba visível
-const FRETES_JS_VERSION = '1.8.140';
+// fretes.js v1.8.141 — ajustes = só CT-e inválidos Unilog; transf. nunca pagas; cobrança a mais = multi CT-e
+const FRETES_JS_VERSION = '1.8.141';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4453,23 +4453,24 @@ const CTE_FRETE_MIN_UF = {
 };
 
 /**
- * Ajustes de cobrança reconhecidos (v1.8.140).
- * — Transferências: NF a retirar da fatura (bloco separado na aba «NF não validadas…»).
- * — CT-e inválidos: Num. CTE classificados pela Unilog como não validados/aprovados.
- *   Valores oficiais = «Total Fatura revisada» (pago sem imposto). Impostos = × (1/0,8875).
- *   Saem de TODO o pago de cobrança (Resumo, % custo, Total Custo Unilog, A enviar, a mais).
- *   O KPI Unilog (R$ 136.503,76 / 153.807,06) NÃO mistura transferências 4555….
+ * Ajustes de cobrança reconhecidos (v1.8.141).
+ * — CT-e inválidos Unilog: o abatimento real. Valores oficiais = «Total Fatura revisada»
+ *   (pago sem imposto) × 1/0,8875. Σ R$ 136.503,76 s/ imp. / R$ 153.807,05 c/ imp.
+ *   Saem do pago de cobrança (Resumo, % custo, Não esperado, a mais, Total Custo Unilog)
+ *   E somam em «Ajustes de cobrança».
+ * — Transferências NF 4555/4557/4558/4559/4560: NUNCA foram pagas. Ficam no bloco
+ *   informativo da aba «NF não validadas…». NÃO entram nos ajustes / abatimento / % custo
+ *   como se tivessem sido pagas e depois revertidas.
  * — Devoluções Delta (Num. CTE): retorno com responsabilidade Delta = OK / custo válido.
- *   Lista SEPARADA dos inválidos — continuam na cobrança; saem de «Não esperado» / Unilog.
  * — Anomalias SAP: desconto que zera o saldo das NFs pequenas.
  * — Devoluções Unilog: abate do desconto já lançado no boleto 2Q Nov.
  */
-const FTE_COBRANCA_EXCL_TRANSF = new Set(['4555', '4557', '4558', '4559', '4560']); // Σ pago ≈ R$ 72.618
+const FTE_COBRANCA_EXCL_TRANSF = new Set(['4555', '4557', '4558', '4559', '4560']); // nunca pagas; fora do ajuste
 const FTE_COBRANCA_DESC_SAP = new Set(['112022', '505053', '1164590']); // Σ pago = R$ 217,46
 const FTE_COBRANCA_CREDITO_UNILOG_DEV = 4804.84;
 /**
  * CT-e não validados/aprovados pela Unilog — fora da cobrança.
- * Valor = Total Fatura revisada (sem imposto), Σ = R$ 136.503,76 → c/ imp. R$ 153.807,06.
+ * Valor = Total Fatura revisada (sem imposto), Σ = R$ 136.503,76 → c/ imp. R$ 153.807,05.
  * Match só por Num. CTE. Duplicados na Unilog (2 NF) entram somados.
  */
 const FTE_UNILOG_INVALID_NET = {
@@ -4541,7 +4542,7 @@ function qzRowIsTransf(r) {
   return FTE_COBRANCA_EXCL_TRANSF.has(k);
 }
 
-/** Pago de uma linha QZ B2B ainda na cobrança (CT-e inválidos Unilog e transf. 4555… saem). */
+/** Pago de uma linha QZ B2B ainda na cobrança (CT-e inválidos Unilog e transf. 4555… nunca pagas saem). */
 function qzRowPagoCobranca(r) {
   if (qzRowIsTransf(r)) return 0;
   const ctes = Array.isArray(r?.ctes) ? r.ctes : [];
@@ -4597,13 +4598,15 @@ function findNfRec(nf) {
   ) || null;
 }
 
-/** Suspeita de cobrança a mais: CT-e válidos restantes (inválidos Unilog e devoluções Delta saem). */
+/**
+ * Possível cobrança a mais: NF ainda na cobrança com 2+ CT-e faturados
+ * (depois de tirar inválidos Unilog e devoluções Delta). Fica na lista até Carlos
+ * marcar OK (custo válido). NFs com 1 CT-e restante saem. Valores iguais já não são exigidos.
+ */
 function nfIsOverchargeSuspect(x) {
   if (!x || x.cobrancaExcluir) return false;
-  const billed = ctesForOverchargeCheck(x);
-  if (billed.length < 2) return false;
-  if (billed.some(c => c.devolucao)) return false;
-  return !!aggregateNfPago(billed, x.valorNF ?? x.valorUnilog).identicalDistinct;
+  if (x.custoOk) return false;
+  return ctesForOverchargeCheck(x).length >= 2;
 }
 
 /** Devolução por explicar: retornos restantes (os 6 CT-e Delta já estão explicados). */
@@ -4622,6 +4625,9 @@ function refreshCobrancaFlags(rec) {
   if (rec.overchargeFlag) {
     const billed = ctesForOverchargeCheck(rec);
     rec.overchargeEach = num(billed.find(c => num(c.pago) > 0)?.pago) || rec.overchargeEach || 0;
+    rec.overchargeNCte = billed.length;
+  } else {
+    rec.overchargeNCte = 0;
   }
   if (rec.temDevolucao && rec.nCte > 1 && rec.status === 'flag' && !rec.overchargeFlag) {
     rec.status = 'dev';
@@ -4900,9 +4906,9 @@ function buildNfRecord(g) {
   let freteMinUf = '';
   let freteMinBase = 0;
   const uf = normUf(g.uf) || normUf((ctes.find(c => c.uf) || {}).uf);
-  // Several distinct CT-e with the same pago (each ~6% + imp. of the whole NF) — no devolução to explain it.
-  const overchargeFlag = !!(identicalDistinct && nCte >= 2 && !temDevolucao && !allCteExcl);
-  const overchargeEach = overchargeFlag ? num(billedCtes.find(c => num(c.pago) > 0)?.pago) : 0;
+  const billedForOc = billedCtes.filter(c => num(c.pago) > 0 && !isCteDevDeltaOk(c.numCte));
+  const overchargeFlag = !!(!allCteExcl && billedForOc.length >= 2);
+  const overchargeEach = overchargeFlag ? num(billedForOc.find(c => num(c.pago) > 0)?.pago) : 0;
   // Same pattern with a devolução: each return needs a responsible party (Delta or Unilog).
   const devExplainFlag = !!(identicalDistinct && nCte >= 2 && temDevolucao);
 
@@ -4947,8 +4953,13 @@ function buildNfRecord(g) {
     motivo += ` 📅 ${qzForaCtes.length} CT-e fora da quinzena (${where}) — fica no total do ficheiro que o faturou.`;
   }
   if (overchargeFlag) {
-    const eachPct = g.valorNF > 0 ? overchargeEach / g.valorNF : 0;
-    motivo += ` 💰 Possível cobrança a mais: ${nCte} CT-e distintos com o mesmo valor (${fmtMoney(overchargeEach)} cada ≈ ${fmtPct(eachPct)} da NF inteira) — total ${fmtMoney(pago)} vs esperado ${fmtMoney(esperado)}.`;
+    const ocN = billedForOc.length;
+    if (identicalDistinct) {
+      const eachPct = g.valorNF > 0 ? overchargeEach / g.valorNF : 0;
+      motivo += ` 💰 Possível cobrança a mais: ${ocN} CT-e distintos com o mesmo valor (${fmtMoney(overchargeEach)} cada ≈ ${fmtPct(eachPct)} da NF inteira) — total ${fmtMoney(pago)} vs esperado ${fmtMoney(esperado)}. Validar se são válidos.`;
+    } else {
+      motivo += ` 💰 Possível cobrança a mais: ${ocN} CT-e na cobrança — total ${fmtMoney(pago)} vs esperado ${fmtMoney(esperado)}. Fica na lista até validar (OK) ou recusar (KO).`;
+    }
   }
   if (devExplainFlag) {
     motivo += ` ↩ Devolução por explicar: ${nCte} CT-e distintos com o mesmo valor — indicar responsabilidade (Delta ou Unilog).`;
@@ -5034,7 +5045,8 @@ function settleAceite(rec) {
     .replace(/ Validado manualmente — [^.]*\./, '')
     .replace(/ KO — a reclamar Unilog( — [^.]+)?\./, '')
     .replace(/ Fora da cobrança — transferência\./g, '')
-    .replace(/ Fora da cobrança — CT-e não validado Unilog\./g, '')
+    .replace(/ Transferência nunca paga — fora dos ajustes\./g, '')
+    .replace(/ Fora da cobrança — CT-e não validado Unilog( \(ajuste\))?\./g, '')
     .replace(/ Desconto anomalia SAP \(Unilog\) — saldo zerado\./g, '');
   if (hits.length) {
     const nums = hits.map(c => c.numCte).filter(Boolean).join(', ');
@@ -5057,9 +5069,9 @@ function applyCobrancaAjustes(rec) {
   rec.cobrancaDescontoSap = FTE_COBRANCA_DESC_SAP.has(k);
   if (rec.cobrancaExcluir) {
     rec.cobrancaMotivo = isTransf
-      ? 'CT-e de transferência — Unilog retira da fatura e reenvia (fora da cobrança).'
-      : 'CT-e não validado/aprovado pela Unilog — fora da cobrança.';
-    // NF só com CT-e inválidos: pago na cobrança fica 0; o valor oficial sai em exclPagoCte / aba Unilog.
+      ? 'Transferência — nunca paga pela Delta; informativo, não entra nos ajustes de cobrança.'
+      : 'CT-e não validado/aprovado pela Unilog — abatimento nos ajustes de cobrança.';
+    // NF só com CT-e inválidos: pago na cobrança fica 0; o valor oficial sai em exclPagoCte / ajustes.
     if (!isTransf) rec.pago = 0;
     rec.diff = 0;
     rec.aceite = 0;
@@ -5070,10 +5082,10 @@ function applyCobrancaAjustes(rec) {
     rec.aceiteDesconto = 0;
     rec.custoOk = 0;
     rec.custoKo = 0;
-    if (isTransf && !/Fora da cobrança — transferência\./.test(rec.motivo || '')) {
-      rec.motivo = (rec.motivo || '') + ' Fora da cobrança — transferência.';
-    } else if (!isTransf && !/Fora da cobrança — CT-e não validado Unilog\./.test(rec.motivo || '')) {
-      rec.motivo = (rec.motivo || '') + ' Fora da cobrança — CT-e não validado Unilog.';
+    if (isTransf && !/Transferência nunca paga — fora dos ajustes\./.test(rec.motivo || '')) {
+      rec.motivo = (rec.motivo || '') + ' Transferência nunca paga — fora dos ajustes.';
+    } else if (!isTransf && !/Fora da cobrança — CT-e não validado Unilog \(ajuste\)\./.test(rec.motivo || '')) {
+      rec.motivo = (rec.motivo || '') + ' Fora da cobrança — CT-e não validado Unilog (ajuste).';
     }
     return rec;
   }
@@ -5340,7 +5352,7 @@ function computeSummary(list, fileName) {
   aceiteDesconto = descSapList.reduce((s, x) => s + num(x.aceiteDesconto || x.pago), 0);
   // Anomalias SAP ainda abertas (sem desconto / sem exclusão de transferência)
   const nSapMissingOpen = list.filter(x => x.sapMissing && !isForaCobranca(x)).length;
-  // Transferências (NF 4555…) — bloco à parte. CT-e Unilog = valor oficial, nunca misturado.
+  // Transferências (NF 4555…) — informativo, nunca pagas. Ajuste = só CT-e Unilog oficiais.
   let exclPagoTransf = 0;
   excluded.forEach(x => {
     if (FTE_COBRANCA_EXCL_TRANSF.has(normNFKey(x.nf))) exclPagoTransf += num(x.pago);
@@ -5348,7 +5360,9 @@ function computeSummary(list, fileName) {
   const nExclCte = FTE_COBRANCA_EXCL_CTE.size;
   const exclPagoCteNet = FTE_UNILOG_INVALID_NET_TOTAL;
   const exclPagoCte = FTE_UNILOG_INVALID_GROSS_TOTAL;
-  const exclPago = exclPagoCte + exclPagoTransf;
+  const exclPago = exclPagoCte;
+  const ajusteCobranca = exclPagoCte;
+  const ajusteCobrancaNet = exclPagoCteNet;
 
   return {
     fileName, totalNF: billed.length, totalPago, totalValorNF, totalEsperado, excesso,
@@ -5362,6 +5376,7 @@ function computeSummary(list, fileName) {
     nOneAbove, excessoOne, nMultiAbove, excessoMulti,
     nExclCobranca: excluded.length, exclPago, nExclCte,
     exclPagoCte, exclPagoCteNet, exclPagoTransf,
+    ajusteCobranca, ajusteCobrancaNet,
     nDescSap, descSapPago, nSapMissingOpen,
     sapLoaded: isSapLoaded()
   };
@@ -5829,10 +5844,10 @@ function exportFullWorkbook() {
     ['Não esperado (bruto)', s.excessoBruto != null ? s.excessoBruto : s.excesso],
     ['Crédito devoluções Unilog (2Q Nov)', s.creditoUnilogDev || 0],
     ['Não esperado (líquido)', s.excesso],
-    ['NF não validadas Unilog (s/ imp. oficial)', s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL],
-    ['NF não validadas Unilog (c/ imp. oficial)', s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL],
-    ['CT-e não validados Unilog', s.nExclCte || FTE_COBRANCA_EXCL_CTE.size],
-    ['Transferências fora cobrança (c/ imp.)', s.exclPagoTransf || 0],
+    ['Ajustes de cobrança — NF não validadas Unilog (s/ imp. oficial)', s.ajusteCobrancaNet || s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL],
+    ['Ajustes de cobrança — NF não validadas Unilog (c/ imp. oficial)', s.ajusteCobranca || s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL],
+    ['CT-e não validados Unilog (ajuste)', s.nExclCte || FTE_COBRANCA_EXCL_CTE.size],
+    ['Transferências nunca pagas (informativo, fora do ajuste)', s.exclPagoTransf || 0],
     ['NFs fora cobrança (transf. + só inválidos)', s.nExclCobranca || 0],
     ['Desconto anomalias SAP', s.aceiteDesconto || 0],
     ['Excesso positivo', s.excessoPositivo],
@@ -6066,12 +6081,11 @@ function renderAll() {
     <div class="kpi"><div class="label">Esperado (6%+imp.)</div><div class="value">${fmtMoney(s.totalEsperado)}</div><div class="sub">só o contratual</div></div>
     <div class="kpi"><div class="label">Adicionais válidos</div><div class="value">${fmtMoney(s.totalAceite || 0)}</div><div class="sub">mín ${fmtMoney(s.aceiteMin || 0)} · TDE ${fmtMoney(s.aceiteTde || 0)} · dev. Delta ${fmtMoney(s.aceiteDevDelta || 0)} · validado ${fmtMoney(s.aceiteManual || 0)} · fora do Δ</div></div>
     <div class="kpi flag"><div class="label">Não esperado</div><div class="value">${fmtMoney(s.excesso)}</div><div class="sub">bruto ${fmtMoney(s.excessoBruto != null ? s.excessoBruto : s.excesso)} − crédito Unilog ${fmtMoney(s.creditoUnilogDev || 0)} · 1 CT-e: ${s.nOneAbove || 0} · multi: ${s.nMultiAbove || 0}</div></div>
-    <div class="kpi qz-kpi-filter" data-cte-goto="errosret" role="button" tabindex="0" title="CT-e não validados/aprovados pela Unilog — valor oficial, fora da cobrança (sem transferências 4555…)">
-      <div class="label">NF não validadas Unilog</div>
-      <div class="value">${fmtMoney(-(s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL))}</div>
-      <div class="sub">${s.nExclCte || FTE_COBRANCA_EXCL_CTE.size} CT-e · ${fmtMoney(s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL)} s/ imp. · ${fmtMoney(s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL)} c/ imp.</div>
+    <div class="kpi qz-kpi-filter" data-cte-goto="errosret" role="button" tabindex="0" title="Abatimento: 81 CT-e não validados pela Unilog (valores oficiais). Transferências 4555… nunca foram pagas e não entram neste número.">
+      <div class="label">Ajustes de cobrança</div>
+      <div class="value">${fmtMoney(-(s.ajusteCobranca || s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL))}</div>
+      <div class="sub">${s.nExclCte || FTE_COBRANCA_EXCL_CTE.size} CT-e a abater · ${fmtMoney(s.ajusteCobrancaNet || s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL)} s/ imp. · ${fmtMoney(s.ajusteCobranca || s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL)} c/ imp.</div>
     </div>
-    ${(s.exclPagoTransf || s.nDescSap || s.creditoUnilogDev) ? `<div class="kpi${s.exclPagoTransf ? ' qz-kpi-filter' : ''}"${s.exclPagoTransf ? ' data-cte-goto="errosret" role="button" tabindex="0" title="Transferências e outros ajustes (bloco separado na mesma aba)"' : ''}><div class="label">Ajustes cobrança</div><div class="value">${fmtMoney(-(s.exclPagoTransf || 0) - (s.aceiteDesconto || 0) - (s.creditoUnilogDev || 0))}</div><div class="sub">${s.exclPagoTransf ? `transf. −${fmtMoney(s.exclPagoTransf)}` : ''}${s.exclPagoTransf && (s.nDescSap || s.creditoUnilogDev) ? ' · ' : ''}${s.nDescSap ? `SAP −${fmtMoney(s.aceiteDesconto || s.descSapPago || 0)}` : ''}${s.nDescSap && s.creditoUnilogDev ? ' · ' : ''}${s.creditoUnilogDev ? `dev. Unilog −${fmtMoney(s.creditoUnilogDev)}` : ''}</div></div>` : ''}
     <div class="kpi flag qz-kpi-filter" data-cte-filter="filterOneAbove" role="button" tabindex="0" title="Ver NFs com 1 CT-e e custo acima do esperado">
       <div class="label">1 CT-e acima</div><div class="value">${s.nOneAbove || 0}</div>
       <div class="sub">${fmtMoney(s.excessoOne || 0)} · não é por múltiplos CT-e</div></div>
@@ -6127,7 +6141,7 @@ function renderAll() {
         <span style="color:var(--gray);font-size:12px;">(${Math.abs(s.totalPago - (s.totalEsperado + (s.totalAceite || 0) + excessoBrutoRec)) < 0.05 ? '✓ bate certo' : 'verificar arredondamentos'})</span>
       </div>
       <div style="margin-top:8px;font-size:11px;color:var(--muted);">Não esperado: <strong>${s.nOneAbove || 0}</strong> NF com 1 CT-e (${fmtMoney(s.excessoOne || 0)}) + <strong>${s.nMultiAbove || 0}</strong> NF com 2+ CT-e (${fmtMoney(s.excessoMulti || 0)}).</div>
-      ${`<div style="margin-top:6px;font-size:11px;color:var(--muted);">Ajustes Unilog: <strong>${s.nExclCte || FTE_COBRANCA_EXCL_CTE.size} CT-e</strong> não validados (−${fmtMoney(s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL)} c/ imp., KPI ${fmtMoney(s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL)} s/ imp.)${s.exclPagoTransf ? ` · transf. −${fmtMoney(s.exclPagoTransf)} (bloco à parte)` : ''}${s.nDescSap ? ` · desconto SAP ${fmtMoney(s.aceiteDesconto || s.descSapPago || 0)}` : ''}${creditoRec > 0.005 ? ` · crédito devoluções −${fmtMoney(creditoRec)} → não esperado líquido <strong>${fmtMoney(s.excesso)}</strong>` : ''}</div>`}
+      ${`<div style="margin-top:6px;font-size:11px;color:var(--muted);">Ajustes de cobrança (abatimento): <strong>${s.nExclCte || FTE_COBRANCA_EXCL_CTE.size} CT-e</strong> não validados (−${fmtMoney(s.ajusteCobranca || s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL)} c/ imp. · ${fmtMoney(s.ajusteCobrancaNet || s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL)} s/ imp.)${s.nDescSap ? ` · desconto SAP ${fmtMoney(s.aceiteDesconto || s.descSapPago || 0)}` : ''}${creditoRec > 0.005 ? ` · crédito devoluções −${fmtMoney(creditoRec)} → não esperado líquido <strong>${fmtMoney(s.excesso)}</strong>` : ''}${s.exclPagoTransf ? ` · transf. ${fmtMoney(s.exclPagoTransf)} nunca pagas (fora do ajuste)` : ''}</div>`}
     </div>`;
 
   const bd = [
@@ -6363,8 +6377,8 @@ function cobrancaBadge(x) {
 
 function overchargeBadge(x) {
   if (!nfIsOverchargeSuspect(x)) return '';
-  const billedN = ctesForOverchargeCheck(x).length;
-  return ` <span class="badge b-overcharge" title="${billedN || x.nCte} CT-e distintos com o mesmo valor (${fmtMoney(x.overchargeEach)} cada) — possível cobrança a mais; excesso ${fmtMoney(x.diff)}">💰 a mais?</span>`;
+  const billedN = x.overchargeNCte || ctesForOverchargeCheck(x).length;
+  return ` <span class="badge b-overcharge" title="${billedN || x.nCte} CT-e na cobrança — possível cobrança a mais até validar; excesso ${fmtMoney(x.diff)}">💰 a mais?</span>`;
 }
 
 function overchargeKpiHtml() {
@@ -6372,9 +6386,9 @@ function overchargeKpiHtml() {
   if (!list.length) return '';
   const pago = list.reduce((s, x) => s + x.pago, 0);
   const excesso = list.reduce((s, x) => s + x.diff, 0);
-  return `<div class="kpi flag qz-kpi-filter" data-cte-goto="overcharge" role="button" tabindex="0" title="Ver NFs com vários CT-e distintos de valor igual">
+  return `<div class="kpi flag qz-kpi-filter" data-cte-goto="overcharge" role="button" tabindex="0" title="NFs ainda na cobrança com 2 ou mais CT-e — até marcar OK">
     <div class="label">Possível cobrança a mais 💰</div><div class="value">${list.length}</div>
-    <div class="sub">pago ${fmtMoney(pago)} · excesso ${fmtMoney(excesso)} vs 6%</div></div>`;
+    <div class="sub">pago ${fmtMoney(pago)} · excesso ${fmtMoney(excesso)} vs 6% · por validar</div></div>`;
 }
 
 function devDeltaCteKpiHtml() {
@@ -6417,7 +6431,7 @@ function renderOverchargePanel() {
       : 'Nenhuma';
   }
   if (!list.length) {
-    body.innerHTML = '<tr><td colspan="12" class="empty">Nenhuma NF com vários CT-e distintos de valor igual.</td></tr>';
+    body.innerHTML = '<tr><td colspan="14" class="empty">Nenhuma NF com 2 ou mais CT-e ainda na cobrança por validar.</td></tr>';
     return;
   }
   body.innerHTML = list.map(x => {
@@ -6433,8 +6447,10 @@ function renderOverchargePanel() {
       <td class="right" style="color:${r.excesso > 0.5 ? '#b3261e' : 'inherit'}">${fmtMoney(r.excesso)}</td>
       <td class="right">${fmtPct(r.pct)}</td>
       <td><span class="badge ${meta.cls || ''}">${meta.label || r.status || ''}</span></td>
+      ${nfVerdictCellsHtml(r.nf)}
     </tr>`;
   }).join('');
+  bindNfOkInputs(body);
   body.querySelectorAll('tr.row-clickable').forEach(tr => {
     tr.addEventListener('click', () => {
       $('searchNF').value = tr.dataset.nf;
@@ -6462,7 +6478,8 @@ function overchargeExportRows(list) {
       'Excesso': r.excesso,
       '% pago': r.pct,
       'CT-e em 2 quinzenas': r.qzDup,
-      'Estado NF': (statusMeta[r.status] || {}).label || r.status
+      'Estado NF': (statusMeta[r.status] || {}).label || r.status,
+      'Validação': nfVerdictLabel(effectiveVerdictForNf(x.nf, x.temDevolucao, x))
     };
   });
 }
@@ -7455,7 +7472,7 @@ function errosRetiradosRows(list = currentNFs) {
         freteSemImp: num(x.pago) / CTE_TAX_GROSSUP,
         impostos: num(x.pago) - num(x.pago) / CTE_TAX_GROSSUP,
         pagoRetirado: num(x.pago),
-        motivo: x.cobrancaMotivo || 'Transferência — fora da cobrança Unilog CT-e',
+        motivo: x.cobrancaMotivo || 'Transferência — nunca paga (fora dos ajustes de cobrança)',
         status: x.status,
         mesRef: x.mesRef,
         foraPack: false
@@ -7515,7 +7532,7 @@ function updateErrosRetiradosTabCount() {
 function errosRetExportRow(r) {
   const meta = statusMeta[r.status] || {};
   return {
-    'Tipo': r.tipo === 'cte' ? 'CT-e Unilog' : 'Transferência',
+    'Tipo': r.tipo === 'cte' ? 'Ajuste — CT-e Unilog' : 'Transferência (nunca paga)',
     'Nota Fiscal': r.nf,
     'Nº CT-e': r.numCte || '',
     'Motivo': r.motivo || '',
@@ -7577,19 +7594,19 @@ function renderErrosRetiradosPanel() {
   const t = errosRetiradosTotals(all);
   if (countEl) {
     countEl.textContent = t.nCte
-      ? `${t.nCte} CT-e · ${fmtMoney(t.freteCte)} s/ imp. · ${fmtMoney(t.pagoCte)} c/ imp.${t.nNf ? ` · ${t.nNf} transf. ${fmtMoney(t.pagoNf)}` : ''}`
+      ? `${t.nCte} CT-e ajuste · ${fmtMoney(t.freteCte)} s/ imp. · ${fmtMoney(t.pagoCte)} c/ imp.${t.nNf ? ` · ${t.nNf} transf. nunca pagas (fora do ajuste)` : ''}`
       : 'Nenhuma';
   }
 
   const cteCount = $('errosRetCteCount');
   if (cteCount) {
     cteCount.textContent = t.nCte
-      ? `${t.nCte} CT-e · ${fmtMoney(t.freteCte)} sem imposto · ${fmtMoney(t.pagoCte)} c/ impostos`
+      ? `${t.nCte} CT-e a abater · ${fmtMoney(t.freteCte)} sem imposto · ${fmtMoney(t.pagoCte)} c/ impostos`
       : 'Nenhum';
   }
   const transfCount = $('errosRetTransfCount');
   if (transfCount) {
-    transfCount.textContent = t.nNf ? `${t.nNf} NF · ${fmtMoney(t.pagoNf)} c/ impostos` : 'Nenhuma';
+    transfCount.textContent = t.nNf ? `${t.nNf} NF nunca pagas · ${fmtMoney(t.pagoNf)} (fora do ajuste)` : 'Nenhuma';
   }
 
   cteBody.innerHTML = ctes.length
@@ -7604,7 +7621,7 @@ function renderErrosRetiradosPanel() {
   const cteFoot = $('errosRetCteFoot');
   if (cteFoot) {
     cteFoot.innerHTML = t.nCte ? `<tr class="month-total-row">
-      <td colspan="7">Subtotal CT-e Unilog (bate R$ 136.503,76 s/ imp.)</td>
+      <td colspan="7">Subtotal ajuste/abatimento (81 CT-e Unilog — R$ 136.503,76 s/ imp.)</td>
       <td class="right">${fmtMoney(t.freteCte)}</td>
       <td class="right">${fmtMoney(t.impCte)}</td>
       <td class="right"><strong>${fmtMoney(t.pagoCte)}</strong></td>
@@ -7614,7 +7631,7 @@ function renderErrosRetiradosPanel() {
   const transfFoot = $('errosRetTransfFoot');
   if (transfFoot) {
     transfFoot.innerHTML = t.nNf ? `<tr class="month-total-row">
-      <td colspan="7">Subtotal transferências (não entra no KPI Unilog CT-e)</td>
+      <td colspan="7">Subtotal transferências (nunca pagas — não entram nos ajustes)</td>
       <td class="right">${fmtMoney(t.freteNf)}</td>
       <td class="right">${fmtMoney(t.pagoNf - t.freteNf)}</td>
       <td class="right"><strong>${fmtMoney(t.pagoNf)}</strong></td>
@@ -10553,6 +10570,10 @@ function renderResumoTotal() {
         <div class="sub">CT-e ${fmtMoney(r.freteCte)}${r.hasB2c ? ' + B2C ' + fmtMoney(r.freteB2c) : ''}</div></div>
       <div class="kpi"><div class="label">Débito Unilog</div><div class="value">${fmtMoney(r.debitoUnilog)}</div>
         <div class="sub">Soma fretes cobrados (CT-e + B2C)</div></div>
+      <div class="kpi flag" title="Abatimento dos 81 CT-e não validados pela Unilog. Transferências 4555… nunca pagas, fora deste número.">
+        <div class="label">Ajustes de cobrança</div>
+        <div class="value">${fmtMoney(-(r.exclCteInvalidos || FTE_UNILOG_INVALID_GROSS_TOTAL))}</div>
+        <div class="sub">${FTE_COBRANCA_EXCL_CTE.size} CT-e a abater · ${fmtMoney(FTE_UNILOG_INVALID_NET_TOTAL)} s/ imp. · ${fmtMoney(r.exclCteInvalidos || FTE_UNILOG_INVALID_GROSS_TOTAL)} c/ imp.</div></div>
       <div class="kpi${Math.abs(r.deltaQzB2b) > 1 ? ' flag' : ''}"><div class="label">Δ CT-e vs QZ B2B</div>
         <div class="value">${fmtMoney(r.deltaQzB2b)}</div><div class="sub">Frete CT-e − frete quinzenal B2B</div></div>`;
   }
@@ -10560,7 +10581,8 @@ function renderResumoTotal() {
   const rec = $('resumoReconcile');
   if (rec) {
     rec.innerHTML = `<strong>Consolidação:</strong> Faturação ${fmtMoney(r.fatTotal)} · Frete total ${fmtMoney(r.freteTotal)} = Débito Unilog ${fmtMoney(r.debitoUnilog)}
-      ${r.hasB2bQz ? ` · Frete quinzenal B2B ${fmtMoney(r.freteQzB2b)} (Δ ${fmtMoney(r.deltaQzB2b)} vs CT-e)` : ''}`;
+      ${r.hasB2bQz ? ` · Frete quinzenal B2B ${fmtMoney(r.freteQzB2b)} (Δ ${fmtMoney(r.deltaQzB2b)} vs CT-e)` : ''}
+      · Ajustes de cobrança −${fmtMoney(r.exclCteInvalidos || FTE_UNILOG_INVALID_GROSS_TOTAL)} (${FTE_COBRANCA_EXCL_CTE.size} CT-e não validados; transferências nunca pagas não entram)`;
   }
 
   const body = $('resumoMonthBody');
@@ -11165,7 +11187,7 @@ window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
     const netOk = Math.abs(netSum - 136503.76) < 0.02
       && FTE_COBRANCA_EXCL_CTE.size === 81
       && Math.abs(cteUnilogInvalidNet('1689506') - 38.30) < 0.001
-      && Math.abs(FTE_UNILOG_INVALID_GROSS_TOTAL - 153807.06) < 0.02
+      && Math.abs(FTE_UNILOG_INVALID_GROSS_TOTAL - 153807.05) < 0.02
       && Math.abs(ctePagoRetiradoOficial('88567') - 90 * CTE_TAX_GROSSUP) < 0.001;
     const recDrop = buildNfRecord({
       nf: 'TEST-OC-DROP', valorNF: 10000, temDevolucao: false,
@@ -11209,13 +11231,25 @@ window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
       ctes: [{ numCte: '88567', pago: 400 }, { numCte: '88225', pago: 600 }]
     });
     const mergeOk = Math.abs(mergeInto.pago - 600) < 0.001 && mergeInto.nCte === 1;
-    const sum = computeSummary([recDrop, recKeep, recAllInv, recStay], 'test');
+    const recUnequal = buildNfRecord({
+      nf: 'TEST-OC-UNEQ', valorNF: 10000, temDevolucao: false,
+      ctes: [{ numCte: '88225', pago: 400 }, { numCte: '88226', pago: 800 }]
+    });
+    const unequalOk = recUnequal.overchargeFlag && nfIsOverchargeSuspect(recUnequal) && recUnequal.nCte === 2;
+    const recTransf = buildNfRecord({
+      nf: '4555', valorNF: 100000, temDevolucao: false,
+      ctes: [{ numCte: '88225', pago: 72618 }]
+    });
+    const sum = computeSummary([recDrop, recKeep, recAllInv, recStay, recTransf], 'test');
     const kpiSplit = Math.abs(sum.exclPagoCte - FTE_UNILOG_INVALID_GROSS_TOTAL) < 0.02
-      && Math.abs(sum.exclPagoTransf || 0) < 0.01
+      && Math.abs((sum.exclPago || 0) - FTE_UNILOG_INVALID_GROSS_TOTAL) < 0.02
+      && Math.abs((sum.ajusteCobranca || 0) - FTE_UNILOG_INVALID_GROSS_TOTAL) < 0.02
+      && Math.abs((sum.exclPagoTransf || 0) - 72618) < 0.05
       && sum.nExclCte === 81
-      && !unilogClaimNFs([recAllInv]).length;
-    if (!okMatch || !netOk || !dropped || !kept || !allOut || !stayed || !taxOk || !taxAlreadyOk || !qzSkip || !mergeOk || !kpiSplit) {
-      console.warn('[Fretes] invalid CT-e excl checks failed', { okMatch, netOk, netSum, dropped, kept, allOut, stayed, taxOk, taxAlreadyOk, qzSkip, mergeOk, kpiSplit, recDrop, recKeep, recAllInv, recStay, mergeInto, sum });
+      && !unilogClaimNFs([recAllInv]).length
+      && recTransf.cobrancaExcluir && !nfIsOverchargeSuspect(recTransf);
+    if (!okMatch || !netOk || !dropped || !kept || !allOut || !stayed || !taxOk || !taxAlreadyOk || !qzSkip || !mergeOk || !kpiSplit || !unequalOk) {
+      console.warn('[Fretes] invalid CT-e excl checks failed', { okMatch, netOk, netSum, dropped, kept, allOut, stayed, taxOk, taxAlreadyOk, qzSkip, mergeOk, kpiSplit, unequalOk, recDrop, recKeep, recAllInv, recStay, recUnequal, recTransf, mergeInto, sum });
     } else console.debug('[Fretes] invalid CT-e excl OK');
   } catch (err) {
     console.warn('[Fretes] invalid CT-e excl checks threw', err);
