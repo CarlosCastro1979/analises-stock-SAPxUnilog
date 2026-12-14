@@ -571,7 +571,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.132 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.133 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2083,7 +2083,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.132 — Proxy Cloudflare por defeito:</strong> a app usa <code>perf-logistica-sb.perf-logistica-delta.workers.dev</code> (contorna bloqueio Unilog a <code>*.supabase.co</code>). <code>?sb=direct</code> força Supabase directo; <code>?sb=reset</code> volta ao proxy.
+        <strong>Atualização v1.8.133 — Fretes + proxy + stock:</strong> com o indicador «OK · proxy …» o restore dos quinzenais já não aborta («Supabase not ready»). Protecção Unilog: se faltar dep. 0011 / cl.00 (ou cair muito vs o último), o Processar e Guardar pede confirmação.
+        <br><strong>Atualização v1.8.132 — Proxy Cloudflare por defeito:</strong> a app usa <code>perf-logistica-sb.perf-logistica-delta.workers.dev</code> (contorna bloqueio Unilog a <code>*.supabase.co</code>). <code>?sb=direct</code> força Supabase directo; <code>?sb=reset</code> volta ao proxy.
         <br><strong>Atualização v1.8.131 — URL Supabase configurável (proxy):</strong> para redes que bloqueiam <code>*.supabase.co</code>, usa <code>?sb=https://teu-proxy</code> (grava no browser) ou <code>?sb=reset</code> para voltar ao defeito. O indicador mostra «OK · proxy …» quando activo.
         <br><strong>Atualização v1.8.130 — Erros retirados + NF 4560:</strong> a NF 4560 (transferência) também sai da cobrança; as NFs eliminadas ficam na sub-aba <strong>Erros retirados das NF</strong> (sob Anomalias SAP), fora dos totais.
         <br><strong>Atualização v1.8.129 — Ajustes de cobrança Unilog:</strong> CT-e de transferências (NFs 4555/4557/4558/4559, R$ 54.477,12) saem da cobrança; anomalias SAP 112022/505053/1164590 levam desconto R$ 217,46 (saldo zerado); abate de R$ 4.804,84 nas devoluções Unilog (crédito do boleto 2Q Nov) reduz o «Não esperado» líquido.
@@ -3939,6 +3940,28 @@ function isDisponivelUniRow(r){
   if(!r||r.classe!=='00')return false;
   const dk=DKS.find(k=>DEPOT_MAP[k].classes.includes(r.classe));
   return dk===getDisponivelDepotKey();
+}
+function countDisponivelUniRows(list=uniData){
+  if(!list?.length)return 0;
+  return list.reduce((n,r)=>n+(isDisponivelUniRow(r)?1:0),0);
+}
+/** Bloqueia gravação acidental de Unilog «errado» (ex. conciliacao dep8) que zera validade curta / alertas 0011. */
+async function confirmStockSaveLooksSane(){
+  const uniN=uniData?.length||0;
+  const dispN=countDisponivelUniRows();
+  const warnings=[];
+  if(uniN>0&&dispN===0){
+    warnings.push(`Unilog sem linhas no dep. 0011 / classe 00 (0 de ${uniN}). Parece ficheiro de conciliação/B2C, não a Ocupação.`);
+  }
+  try{
+    const{data:prev}=await db.from('logistica_history').select('unilog_rows,uploaded_at').eq('company',company).order('uploaded_at',{ascending:false}).limit(1).maybeSingle();
+    const prevN=Number(prev?.unilog_rows)||0;
+    if(prevN>=500&&uniN>0&&uniN<Math.max(100,Math.floor(prevN*0.35))){
+      warnings.push(`Unilog caiu de ${prevN} para ${uniN} linhas vs o último guardado — possível ficheiro errado.`);
+    }
+  }catch(_){}
+  if(!warnings.length)return true;
+  return confirm('⚠️ Stock Unilog suspeito — não grava se estiver errado:\n\n• '+warnings.join('\n• ')+'\n\nGravar mesmo assim?');
 }
 function getValidCurtaLimitDate(fromDate,meses=VALID_CURTA_MESES){
   const d=new Date(fromDate);
@@ -6319,6 +6342,10 @@ async function processAll(opts={}){
   console.log('[processAll] recon depot 44:',(reconData['44']||[]).length,'linhas · com stock WMS:',(reconData['44']||[]).filter(r=>r.qt_uni>0).length,'· FI em uni_classes:',(reconData['44']||[]).filter(r=>(r.uni_classes||[]).includes('FI')).length,'· SI em uni_classes:',(reconData['44']||[]).filter(r=>(r.uni_classes||[]).includes('SI')).length);
   const procAt=new Date().toISOString();
   try{
+    if(!(await confirmStockSaveLooksSane())){
+      toast('Gravação cancelada — carrega a Ocupação Unilog (dep. 0011) e processa de novo.','error');
+      return;
+    }
     const payload={id:company,company,uploaded_at:procAt,sap_rows:sapData.length,unilog_rows:uniData.length,sap_data:JSON.stringify(sapData),unilog_data:JSON.stringify(uniData),recon_summary:JSON.stringify(buildSummary())};
     const{error}=await db.from('logistica_stock').upsert(payload,{onConflict:'id'});
     if(!error){await db.from('logistica_history').insert({company,uploaded_at:procAt,sap_rows:sapData.length,unilog_rows:uniData.length,summary:payload.recon_summary});toast('Guardado ✓','success');}
@@ -6562,6 +6589,10 @@ async function loadFromDB(silent=false){
     invalidatePageRenderCache();
     logUniClasseCounts('loadFromDB');
     auditEanCoverage();
+    const dispN=countDisponivelUniRows();
+    if((uniData?.length||0)>0&&dispN===0){
+      toast('Unilog na cloud sem stock 0011/cl.00 ('+(uniData.length)+' linhas) — validade curta fica vazia. Carrega a Ocupação Unilog e Processar e Guardar.','error');
+    }
     // Re-render active page if it needs data
     const activePage=document.querySelector('.page.active');
     if(activePage){
@@ -10680,7 +10711,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.132', function () {
+  load('fretes.js', 'v=1.8.133', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.43', function () {
       load('total-brasil.js', 'v=1.0.0');

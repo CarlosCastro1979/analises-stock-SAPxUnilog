@@ -1,5 +1,5 @@
-// fretes.js v1.8.130 — NF 4560 nas transferências + sub-aba «Erros retirados das NF»
-const FRETES_JS_VERSION = '1.8.130';
+// fretes.js v1.8.133 — fteWaitForDb aceita «OK · proxy …» (não só «Supabase OK»)
+const FRETES_JS_VERSION = '1.8.133';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -108,16 +108,25 @@ function fteCompany() {
 }
 
 /** Wait until Supabase probe finished (avoid silent empty restore while still "conectando…"). */
+function fteDbLooksReady() {
+  const dot = document.getElementById('dbDot');
+  if (dot?.classList.contains('ok')) return true;
+  const lbl = (document.getElementById('dbLbl')?.textContent || '').trim();
+  if (/^offline$/i.test(lbl)) return false;
+  // Direct: "Supabase OK" · proxy: "OK · proxy host…"
+  if (/Supabase OK/i.test(lbl)) return true;
+  if (/^OK\b/i.test(lbl) || /OK\s*·\s*proxy/i.test(lbl)) return true;
+  return false;
+}
 async function fteWaitForDb(maxMs = 8000) {
   const start = Date.now();
   while (Date.now() - start < maxMs) {
-    const lbl = document.getElementById('dbLbl')?.textContent || '';
-    if (/Supabase OK/i.test(lbl)) return true;
-    if (/offline/i.test(lbl)) return false;
+    if (fteDbLooksReady()) return true;
+    const lbl = (document.getElementById('dbLbl')?.textContent || '').trim();
+    if (/^offline$/i.test(lbl)) return false;
     await fteYield();
   }
-  const lbl = document.getElementById('dbLbl')?.textContent || '';
-  return /Supabase OK/i.test(lbl);
+  return fteDbLooksReady();
 }
 
 /** Show loading inside the visible analysis empty panel (Carregamento spinner is hidden when tab≠carregamento). */
