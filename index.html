@@ -571,7 +571,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.130 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.132 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2083,7 +2083,9 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.130 — Erros retirados + NF 4560:</strong> a NF 4560 (transferência) também sai da cobrança; as NFs eliminadas ficam na sub-aba <strong>Erros retirados das NF</strong> (sob Anomalias SAP), fora dos totais.
+        <strong>Atualização v1.8.132 — Proxy Cloudflare por defeito:</strong> a app usa <code>perf-logistica-sb.perf-logistica-delta.workers.dev</code> (contorna bloqueio Unilog a <code>*.supabase.co</code>). <code>?sb=direct</code> força Supabase directo; <code>?sb=reset</code> volta ao proxy.
+        <br><strong>Atualização v1.8.131 — URL Supabase configurável (proxy):</strong> para redes que bloqueiam <code>*.supabase.co</code>, usa <code>?sb=https://teu-proxy</code> (grava no browser) ou <code>?sb=reset</code> para voltar ao defeito. O indicador mostra «OK · proxy …» quando activo.
+        <br><strong>Atualização v1.8.130 — Erros retirados + NF 4560:</strong> a NF 4560 (transferência) também sai da cobrança; as NFs eliminadas ficam na sub-aba <strong>Erros retirados das NF</strong> (sob Anomalias SAP), fora dos totais.
         <br><strong>Atualização v1.8.129 — Ajustes de cobrança Unilog:</strong> CT-e de transferências (NFs 4555/4557/4558/4559, R$ 54.477,12) saem da cobrança; anomalias SAP 112022/505053/1164590 levam desconto R$ 217,46 (saldo zerado); abate de R$ 4.804,84 nas devoluções Unilog (crédito do boleto 2Q Nov) reduz o «Não esperado» líquido.
         <br><strong>Atualização v1.8.128 — Devolução = OK/KO:</strong> responsabilidade Delta marca OK; Unilog marca KO. As caixas espelham-se nos dois sentidos.
         <br><strong>Atualização v1.8.127 — Resumo 1 vs multi CT-e:</strong> o «Não esperado» mostra quanto vem de 1 CT-e e quanto de múltiplos; KPIs clicáveis e filtros no detalhe.
@@ -2791,9 +2793,38 @@ select.cad-inp{cursor:pointer;}
 <div id="toast"></div>
 
 <script>
-const SB_URL='https://qnscwppgljobelplgbkp.supabase.co';
+/** Direct Supabase + Cloudflare Worker proxy (rede Unilog bloqueia *.supabase.co).
+ *  Default = proxy. Override: ?sb=https://… | ?sb=direct | ?sb=reset */
+const SB_URL_DIRECT='https://qnscwppgljobelplgbkp.supabase.co';
+const SB_URL_PROXY='https://perf-logistica-sb.perf-logistica-delta.workers.dev';
+const SB_URL_DEFAULT=SB_URL_PROXY;
+const SB_URL_LS_KEY='SB_URL_OVERRIDE';
+function resolveSbUrl(){
+  try{
+    const q=new URLSearchParams(location.search).get('sb');
+    if(q!=null){
+      const v=String(q).trim();
+      if(!v||v==='reset'||v==='default'||v==='proxy'){
+        localStorage.removeItem(SB_URL_LS_KEY);
+        return SB_URL_DEFAULT;
+      }
+      if(v==='direct'){
+        localStorage.setItem(SB_URL_LS_KEY,SB_URL_DIRECT);
+        return SB_URL_DIRECT;
+      }
+      localStorage.setItem(SB_URL_LS_KEY,v.replace(/\/$/,''));
+      return localStorage.getItem(SB_URL_LS_KEY);
+    }
+    const saved=localStorage.getItem(SB_URL_LS_KEY);
+    if(saved&&/^https?:\/\//i.test(saved))return saved.replace(/\/$/,'');
+  }catch(_){}
+  return SB_URL_DEFAULT;
+}
+const SB_URL=resolveSbUrl();
+const SB_URL_IS_PROXY=SB_URL!==SB_URL_DIRECT;
 const SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFuc2N3cHBnbGpvYmVscGxnYmtwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYxMDc3NzgsImV4cCI6MjA5MTY4Mzc3OH0.9ysq0ibsn3qDPHe5WYF-yyq9-vEKjc_hIn9BNKZccYY';
-const db=supabase.createClient(SB_URL,SB_KEY);
+const db=supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+try{console.info('[sb]',SB_URL_IS_PROXY?'proxy':'direct',SB_URL);}catch(_){}
 
 // ── EXCEL FILE PERSISTENCE (Supabase logistica_excel_files) ──
 // CREATE TABLE logistica_excel_files (
@@ -3510,7 +3541,17 @@ async function init(){
   }catch(e){console.warn('[boot]',e);setDB(false);}
   scheduleColResize();
 }
-function setDB(ok){document.getElementById('dbDot').className='db-dot'+(ok?' ok':'');document.getElementById('dbLbl').textContent=ok?'Supabase OK':'offline';}
+function setDB(ok){
+  const dot=document.getElementById('dbDot');
+  const lbl=document.getElementById('dbLbl');
+  if(dot)dot.className='db-dot'+(ok?' ok':'');
+  if(!lbl)return;
+  if(!ok){lbl.textContent='offline';lbl.title=SB_URL;return;}
+  let host='';
+  try{host=new URL(SB_URL).host;}catch(_){host=SB_URL;}
+  lbl.textContent=SB_URL_IS_PROXY?('OK · proxy '+host):'Supabase OK';
+  lbl.title=SB_URL;
+}
 
 // ── FILES ──
 function padSapDepLabel(dk){const n=Number(dk);return Number.isFinite(n)&&n>0?String(n).padStart(4,'0'):String(dk||'');}
@@ -10639,7 +10680,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.130', function () {
+  load('fretes.js', 'v=1.8.132', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.43', function () {
       load('total-brasil.js', 'v=1.0.0');

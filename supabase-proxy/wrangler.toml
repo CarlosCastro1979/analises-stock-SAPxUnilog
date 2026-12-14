@@ -1,0 +1,6 @@
+name = "perf-logistica-sb"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+# Deploy: npx wrangler deploy
+# Then open the app with ?sb=https://perf-logistica-sb.<account>.workers.dev
