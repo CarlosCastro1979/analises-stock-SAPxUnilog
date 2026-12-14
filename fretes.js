@@ -1,5 +1,5 @@
-// fretes.js v1.8.144 — cobrança a mais sem NFs com devolução (ficam em Devolução por explicar / Delta / Unilog)
-const FRETES_JS_VERSION = '1.8.144';
+// fretes.js v1.8.145 — cobrança a mais sai ao OK/Validar (grava já) + pesquisa NF em todos os menus CT-e
+const FRETES_JS_VERSION = '1.8.145';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -289,6 +289,7 @@ function switchCteSub(sub) {
 }
 
 function renderCteSubPanels() {
+  syncCteNfSearchInputs($('searchNF'));
   const hasData = currentNFs.length > 0;
   const empty = $('cteEmpty');
   const content = $('cteContent');
@@ -309,6 +310,11 @@ function renderCteSubPanels() {
   updateDevExpTabCount();
   updateUnilogClaimTabCount();
   updateErrosRetiradosTabCount();
+  if (activeCteSub === 'resumo') {
+    renderSubPanels();
+    renderDevDeltaCteBox();
+  }
+  if (activeCteSub === 'detalhe') renderTable();
   if (activeCteSub === 'devexp') renderDevExplainPanel();
   if (activeCteSub === 'mensal') renderMonthlyTable();
   if (activeCteSub === 'qzdup') renderQzDupPanel();
@@ -4672,16 +4678,26 @@ function hydrateCteValFromPersist(nf, cte, idx) {
   return cte;
 }
 
+/** Já validada: OK/KO da NF, Conforme por custoOk, ou todos os CT-e faturados Validado/Rejeitado. */
+function nfOverchargeAlreadyDecided(x) {
+  if (!x) return false;
+  if (x.custoOk || x.custoKo || x.verdictParcial) return true;
+  const saved = nfVerdictOf(getNfOk(x.nf));
+  if (saved === 'ok' || saved === 'ko') return true;
+  const cteV = verdictFromCteValidacao(x);
+  return cteV === 'ok' || cteV === 'ko' || cteV === 'parcial';
+}
+
 /**
  * Possível cobrança a mais: NF ainda na cobrança com 2+ CT-e faturados
  * (depois de tirar inválidos Unilog). Sem NFs com devolução — Por definir fica
  * só em «Devolução por explicar»; Delta → adicionais válidos; Unilog → A enviar Unilog.
- * Sai da lista quando OK, KO, ou cada CT-e Validado/Rejeitado.
+ * Sai da lista no mesmo instante em que OK / KO / Validar / Rejeitar (ou CT-e todos decididos).
  * NFs com 1 CT-e restante saem. Valores iguais já não são exigidos.
  */
 function nfIsOverchargeSuspect(x) {
   if (!x || x.cobrancaExcluir) return false;
-  if (x.custoOk || x.custoKo) return false;
+  if (nfOverchargeAlreadyDecided(x)) return false;
   if (nfHasDevolucao(x)) return false;
   if (cteValidacaoSummary(x).complete) return false;
   return ctesForOverchargeCheck(x).length >= 2;
@@ -5164,14 +5180,20 @@ function settleAceite(rec) {
   return rec;
 }
 
-/** NF deixa «Investigar» quando todos os CT-e faturados estão Validado ou Rejeitado. */
+/** NF deixa «Investigar» quando todos os CT-e faturados estão Validado ou Rejeitado, ou OK/KO da NF. */
 function applyCteValidacaoStatus(rec) {
   if (!rec || rec.cobrancaExcluir || rec.cobrancaDescontoSap) return rec;
   const sum = cteValidacaoSummary(rec);
-  if (!sum.complete) return rec;
-  if (sum.nVal === sum.billed.length) rec.status = 'ok';
-  else if (sum.nRej === sum.billed.length) rec.status = 'ko';
-  else rec.status = 'parcial';
+  if (sum.complete) {
+    if (sum.nVal === sum.billed.length) rec.status = 'ok';
+    else if (sum.nRej === sum.billed.length) rec.status = 'ko';
+    else rec.status = 'parcial';
+    return rec;
+  }
+  if (rec.temDevolucao || rec.status === 'dev') return rec;
+  if (rec.custoOk) rec.status = 'ok';
+  else if (rec.verdictParcial) rec.status = 'parcial';
+  else if (rec.custoKo) rec.status = 'ko';
   return rec;
 }
 
@@ -5249,8 +5271,9 @@ function setCteValidacao(nfStr, cteKey, value) {
     validacao: next,
     numCte: nf.ctes[idx].numCte,
     motivo: nf.ctes[idx].motivoUnilog || ''
-  });
+  }, { flushNow: true });
   rebuildNfAfterCteEdit(nf);
+  refreshOverchargeSurfaces();
   refreshCostView(nfStr);
 }
 
@@ -6136,11 +6159,65 @@ function exportMonthlyWorkbook() {
   fteToast('Exportação mensal concluída.');
 }
 
+function cteNfSearchQuery() {
+  return ($('searchNF')?.value || '').trim().toLowerCase();
+}
+
+function nfMatchesCteSearch(x, q) {
+  q = q == null ? cteNfSearchQuery() : String(q).trim().toLowerCase();
+  if (!q) return true;
+  const nf = String(x?.nf ?? '');
+  const cliente = String(x?.cliente || '').toLowerCase();
+  if (nf.toLowerCase().includes(q) || cliente.includes(q)) return true;
+  const qDigits = q.replace(/\D/g, '');
+  if (qDigits) {
+    const nfKey = normNFKey(nf);
+    if (nfKey.includes(qDigits) || nf.replace(/\D/g, '').includes(qDigits)) return true;
+  }
+  return false;
+}
+
+function syncCteNfSearchInputs(fromEl) {
+  const val = fromEl ? fromEl.value : ($('searchNF')?.value || '');
+  document.querySelectorAll('#page-fretes .fte-cte-nf-search').forEach(inp => {
+    if (inp !== fromEl) inp.value = val;
+  });
+}
+
+function refreshCteNfSearchViews() {
+  const sub = activeCteSub;
+  if (sub === 'detalhe') renderTable();
+  if (sub === 'resumo') {
+    renderSubPanels();
+    renderDevDeltaCteBox();
+  }
+  if (sub === 'anomalias') renderAnomaliesPanel();
+  if (sub === 'errosret') renderErrosRetiradosPanel();
+  if (sub === 'mensal') renderMonthlyTable();
+  if (sub === 'qzdup') renderQzDupPanel();
+  if (sub === 'overcharge') renderOverchargePanel();
+  if (sub === 'devexp') renderDevExplainPanel();
+  if (sub === 'unilog') renderUnilogClaimPanel();
+}
+
+function onCteNfSearchInput(el) {
+  syncCteNfSearchInputs(el);
+  refreshCteNfSearchViews();
+}
+
+function bindCteNfSearchInputs() {
+  document.querySelectorAll('#page-fretes .fte-cte-nf-search').forEach(el => {
+    if (el._cteNfSearchBound) return;
+    el._cteNfSearchBound = true;
+    el.addEventListener('input', () => onCteNfSearchInput(el));
+  });
+}
+
 function getFilteredNFs() {
   const statusF = $('filterStatus').value;
   const transpF = $('filterTransp').value;
   const mesF = $('filterMes').value;
-  const searchF = $('searchNF').value.trim().toLowerCase();
+  const searchF = cteNfSearchQuery();
   const valorDiffF = $('filterValorDiff')?.checked;
   const sapMissingF = $('filterSapMissing')?.checked;
   const qzDupF = $('filterQzDup')?.checked;
@@ -6161,10 +6238,7 @@ function getFilteredNFs() {
   if (devExpF) list = list.filter(x => x.devExplainFlag);
   if (oneAboveF) list = list.filter(x => x.nCte === 1 && num(x.diff) > 0.5);
   if (multiAboveF) list = list.filter(x => x.nCte > 1 && num(x.diff) > 0.5);
-  if (searchF) list = list.filter(x =>
-    String(x.nf).includes(searchF) ||
-    String(x.cliente || '').toLowerCase().includes(searchF)
-  );
+  if (searchF) list = list.filter(x => nfMatchesCteSearch(x, searchF));
   return sortRows(list, NF_COLUMNS, tableSort);
 }
 
@@ -6175,7 +6249,11 @@ function renderMonthlyTable() {
   }
   monthlyRows = computeMonthly(currentNFs);
   renderSortableHead('monthTableHead', MONTH_COLUMNS, monthSort, renderMonthlyTable);
-  const sorted = sortMonthlyRows(monthlyRows, monthSort);
+  const q = cteNfSearchQuery();
+  const monthSrc = q
+    ? monthlyRows.filter(m => (m.items || []).some(x => nfMatchesCteSearch(x, q)))
+    : monthlyRows;
+  const sorted = sortMonthlyRows(monthSrc, monthSort);
   const groupByYear = monthSort.col === 'mesRef';
   const displayRows = groupByYear
     ? buildMonthlyDisplayRows(sorted)
@@ -6484,7 +6562,8 @@ function updateQzDupTabCount() {
 function renderQzDupPanel() {
   const body = $('qzDupTableBody');
   if (!body) return;
-  const rows = qzDupRows();
+  const q = cteNfSearchQuery();
+  const rows = qzDupRows().filter(r => nfMatchesCteSearch(r, q));
   const total = rows.reduce((s, r) => s + r.pagoRepeat, 0);
   const countEl = $('qzDupCount');
   if (countEl) {
@@ -6615,15 +6694,20 @@ function overchargeRowData(x) {
 function renderOverchargePanel() {
   const body = $('overchargeTableBody');
   if (!body) return;
-  const list = overchargeNFs().slice().sort((a, b) => b.diff - a.diff);
+  const q = cteNfSearchQuery();
+  const all = overchargeNFs().slice().sort((a, b) => b.diff - a.diff);
+  const list = q ? all.filter(x => nfMatchesCteSearch(x, q)) : all;
   const countEl = $('overchargeCount');
   if (countEl) {
-    countEl.textContent = list.length
+    const nTxt = list.length
       ? `${list.length} NF · pago ${fmtMoney(list.reduce((s, x) => s + x.pago, 0))} · excesso ${fmtMoney(list.reduce((s, x) => s + x.diff, 0))}`
       : 'Nenhuma';
+    countEl.textContent = q && all.length ? `${nTxt} (filtro)` : nTxt;
   }
   if (!list.length) {
-    body.innerHTML = '<tr><td colspan="15" class="empty">Nenhuma NF com 2 ou mais CT-e ainda na cobrança por validar (devoluções ficam em «Devolução por explicar»).</td></tr>';
+    body.innerHTML = q
+      ? '<tr><td colspan="15" class="empty">Nenhuma NF neste filtro.</td></tr>'
+      : '<tr><td colspan="15" class="empty">Nenhuma NF com 2 ou mais CT-e ainda na cobrança por validar (devoluções ficam em «Devolução por explicar»).</td></tr>';
     return;
   }
   body.innerHTML = list.map(x => {
@@ -6913,7 +6997,7 @@ function updateDevExpCount() {
 
 // ── Validação manual do custo adicional (OK / KO) — debounced autosave ──
 const NF_OK_SLOT = 'fretes_nf_validacao';
-const NF_OK_SAVE_DELAY_MS = 1000;
+const NF_OK_SAVE_DELAY_MS = 1000; // notas: debounce 800–1500ms; Validar/OK/KO grava já (flushNow)
 /** co → { nfKey: { nf, verdict: ''|'ok'|'ko', ok, nota, updatedAt } } */
 const nfOkByCo = {};
 const nfOkLoaded = new Set();
@@ -6981,7 +7065,7 @@ function syncVerdictFromResp(nf) {
   const want = verdictFromResp(getNfResp(nf)?.resp);
   if (nfVerdictOf(getNfOk(nf)) === want) return false;
   _syncingVerdictResp = true;
-  try { setNfOk(nf, { verdict: want }); }
+  try { setNfOk(nf, { verdict: want }, { flushNow: true }); }
   finally { _syncingVerdictResp = false; }
   return true;
 }
@@ -7018,11 +7102,11 @@ function hasCteValData(entry) {
   return Object.keys(normalizeCteValMap(entry?.ctes)).length > 0;
 }
 
-function patchCteValPersist(nf, cteKey, patch) {
+function patchCteValPersist(nf, cteKey, patch, opts) {
   if (!nf || !cteKey) return;
   const cur = getNfOk(nf)?.ctes || {};
   const prev = cur[cteKey] || {};
-  setNfOk(nf, { ctes: { [cteKey]: { ...prev, ...patch } } });
+  setNfOk(nf, { ctes: { [cteKey]: { ...prev, ...patch } } }, opts);
 }
 
 function normalizeNfOkEntry(e, nf) {
@@ -7065,7 +7149,7 @@ function setNfOkStatus(msg, ok) {
   if (ok) nfOkStatusTimer = setTimeout(() => setNfOkStatus('', null), 2500);
 }
 
-function setNfOk(nf, patch) {
+function setNfOk(nf, patch, opts) {
   const co = fteCompany();
   const k = normNFKey(nf);
   if (!k) return;
@@ -7085,7 +7169,9 @@ function setNfOk(nf, patch) {
   (nfOkDirty[co] || (nfOkDirty[co] = new Set())).add(k);
   setNfOkStatus('A guardar…', null);
   clearTimeout(nfOkTimer);
-  nfOkTimer = setTimeout(() => { flushNfOk(); }, NF_OK_SAVE_DELAY_MS);
+  nfOkTimer = null;
+  if (opts?.flushNow) flushNfOk();
+  else nfOkTimer = setTimeout(() => { flushNfOk(); }, NF_OK_SAVE_DELAY_MS);
 }
 
 async function flushNfOk() {
@@ -7155,6 +7241,7 @@ function nfVerdictCellsHtml(nf, verdict) {
 function onNfOkEdited(nf, refresh) {
   const x = currentNFs.find(n => String(n.nf) === String(nf));
   if (x) settleAceite(x);
+  refreshOverchargeSurfaces();
   updateUnilogClaimTabCount();
   updateUnilogClaimKpi();
   if (refresh) {
@@ -7173,7 +7260,7 @@ function bindNfOkInputs(root) {
     chk.addEventListener('change', () => {
       const wanted = chk.dataset.verdict || 'ok';
       const next = chk.checked ? wanted : '';
-      setNfOk(chk.dataset.nf, { verdict: next });
+      setNfOk(chk.dataset.nf, { verdict: next }, { flushNow: true });
       const x = currentNFs.find(n => String(n.nf) === String(chk.dataset.nf));
       if (x?.temDevolucao && !_syncingVerdictResp) {
         const wantResp = respFromVerdict(next);
@@ -7292,6 +7379,8 @@ function renderUnilogClaimPanel() {
   let list = unilogClaimNFs();
   if (unilogClaimFilter === 'ko') list = list.filter(x => x.custoKo);
   else if (unilogClaimFilter === 'pend') list = list.filter(x => !x.custoKo);
+  const qUni = cteNfSearchQuery();
+  if (qUni) list = list.filter(x => nfMatchesCteSearch(x, qUni));
   const rows = sortRows(list.map(unilogClaimRowData), UNILOG_CLAIM_COLUMNS, unilogClaimSort);
   const t = unilogClaimTotals();
   const countEl = $('unilogClaimCount');
@@ -7361,9 +7450,19 @@ function exportUnilogClaimWorkbook() {
   fteToast(`${list.length} NF exportadas (a enviar Unilog).`);
 }
 
+function refreshOverchargeSurfaces() {
+  try {
+    updateOverchargeTabCount();
+    if (activeCteSub === 'overcharge') renderOverchargePanel();
+  } catch (err) {
+    console.warn('[fretes] refreshOverchargeSurfaces', err);
+  }
+}
+
 function refreshCostView(reopenNf) {
   if (typeof currentNFs === 'undefined' || !currentNFs.length) return;
   currentSummary = computeSummary(currentNFs, currentSummary?.fileName || '');
+  refreshOverchargeSurfaces();
   renderAll();
   if (reopenNf && typeof reopenNfDetail === 'function') reopenNfDetail(reopenNf);
 }
@@ -7450,7 +7549,11 @@ function renderDevExplainPanel() {
     });
   }
   renderSortableHead('devExpTableHead', DEV_EXP_COLUMNS, devExpSort, renderDevExplainPanel);
-  const rows = sortRows(devExplainNFs().map(devExpRowData), DEV_EXP_COLUMNS, devExpSort);
+  const qDev = cteNfSearchQuery();
+  const rows = sortRows(
+    devExplainNFs().filter(x => nfMatchesCteSearch(x, qDev)).map(devExpRowData),
+    DEV_EXP_COLUMNS, devExpSort
+  );
   updateDevExpCount();
   renderDevExpSummary();
   if (!rows.length) {
@@ -7543,7 +7646,8 @@ function devDeltaCteRows(list = currentNFs) {
 function renderDevDeltaCteBox() {
   const el = $('devDeltaBox');
   if (!el) return;
-  const raw = devDeltaCteRows();
+  const qDelta = cteNfSearchQuery();
+  const raw = devDeltaCteRows().filter(r => nfMatchesCteSearch(r, qDelta));
   const rows = sortRows(raw, DEV_DELTA_CTE_COLUMNS, devDeltaCteSort);
   const nfs = new Set(rows.map(r => String(r.nf)));
   const aceiteTot = [...nfs].reduce((s, nf) => s + num(findNfRec(nf)?.aceiteDevDelta), 0);
@@ -7601,7 +7705,8 @@ function renderAnomaliesPanel() {
 
   hint.style.display = 'none';
 
-  const anomalies = getSapAnomalies(currentNFs);
+  const qAnom = cteNfSearchQuery();
+  const anomalies = getSapAnomalies(currentNFs).filter(x => nfMatchesCteSearch(x, qAnom));
   const descSap = anomalies.filter(x => x.cobrancaDescontoSap);
   const descSapPago = descSap.reduce((s, x) => s + num(x.pago), 0);
   const descSapAceite = descSap.reduce((s, x) => s + num(x.aceiteDesconto), 0);
@@ -7841,9 +7946,11 @@ function renderErrosRetiradosPanel() {
   if (!cteBody) return;
 
   const all = errosRetiradosRows();
-  const ctes = all.filter(r => r.tipo === 'cte').slice().sort((a, b) => num(b.pagoRetirado) - num(a.pagoRetirado));
-  const transfs = all.filter(r => r.tipo === 'nf').slice().sort((a, b) => num(b.pagoRetirado) - num(a.pagoRetirado));
-  const t = errosRetiradosTotals(all);
+  const qErr = cteNfSearchQuery();
+  const shown = qErr ? all.filter(r => nfMatchesCteSearch(r, qErr)) : all;
+  const ctes = shown.filter(r => r.tipo === 'cte').slice().sort((a, b) => num(b.pagoRetirado) - num(a.pagoRetirado));
+  const transfs = shown.filter(r => r.tipo === 'nf').slice().sort((a, b) => num(b.pagoRetirado) - num(a.pagoRetirado));
+  const t = errosRetiradosTotals(shown);
   if (countEl) {
     countEl.textContent = t.nCte
       ? `${t.nCte} CT-e ajuste · ${fmtMoney(t.freteCte)} s/ imp. · ${fmtMoney(t.pagoCte)} c/ imp.${t.nNf ? ` · ${t.nNf} transf. nunca pagas (fora do ajuste)` : ''}`
@@ -7944,7 +8051,8 @@ function renderSubPanels() {
   if (!activeSubPanel) { host.innerHTML = ''; return; }
 
   const meta = CATEGORY_META[activeSubPanel];
-  let list = currentNFs.filter(x => x.status === activeSubPanel);
+  const qSub = cteNfSearchQuery();
+  let list = currentNFs.filter(x => x.status === activeSubPanel && nfMatchesCteSearch(x, qSub));
   list = sortRows(list, SUB_COLUMNS, subTableSort);
   const s = currentSummary;
   const totalDif = s.excessoByStatus[activeSubPanel];
@@ -11300,10 +11408,14 @@ function initFretes() {
     });
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushNfResp();
+    if (document.visibilityState === 'hidden') {
+      flushNfResp();
+      flushNfOk();
+    }
   });
+  bindCteNfSearchInputs();
 
-  ['filterStatus', 'filterTransp', 'filterMes', 'searchNF', 'filterValorDiff', 'filterSapMissing', 'filterQzDup', 'filterQzFora', 'filterOvercharge', 'filterDevExplain', 'filterOneAbove', 'filterMultiAbove'].forEach(id => {
+  ['filterStatus', 'filterTransp', 'filterMes', 'filterValorDiff', 'filterSapMissing', 'filterQzDup', 'filterQzFora', 'filterOvercharge', 'filterDevExplain', 'filterOneAbove', 'filterMultiAbove'].forEach(id => {
     const el = $(id);
     if (!el) return;
     el.addEventListener('input', () => {
@@ -11427,6 +11539,14 @@ window.FretesSAP = {
 };
 window.fteNeedsCloudReload = fteNeedsCloudReload;
 window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
+window.FretesDebug = {
+  version: () => FRETES_JS_VERSION,
+  overchargeNFs: (list) => overchargeNFs(list),
+  nfIsOverchargeSuspect,
+  nfOverchargeAlreadyDecided,
+  findNfRec,
+  currentNFs: () => currentNFs
+};
 
 (function _debugInvalidCteExcl() {
   try {
@@ -11649,14 +11769,37 @@ window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
     const ocDevFree = ocSample.length === 1 && String(ocSample[0].nf) === '968854'
       && ocSample.every(x => !nfHasDevolucao(x));
 
+    const k815 = normNFKey('100815');
+    nfOkByCo[co] = nfOkByCo[co] || {};
+    nfOkByCo[co][k815] = { nf: '100815', verdict: 'ok', ok: true, nota: '', ctes: {} };
+    const rec815 = buildNfRecord({
+      nf: '100815', valorNF: 9745.76, temDevolucao: false,
+      ctes: [
+        { numCte: '88225', pago: 633.59 },
+        { numCte: '88226', pago: 633.59 }
+      ]
+    });
+    const ok815 = rec815.custoOk === 1 && rec815.status === 'ok'
+      && !nfIsOverchargeSuspect(rec815)
+      && !overchargeNFs([rec815, recPend]).some(x => String(x.nf) === '100815');
+    const recStale = {
+      nf: '100815', custoOk: 0, custoKo: 0, cobrancaExcluir: false, temDevolucao: false,
+      ctes: [
+        { numCte: '88225', pago: 633.59, cobrancaExcluir: false },
+        { numCte: '88226', pago: 633.59, cobrancaExcluir: false }
+      ]
+    };
+    const staleOk = nfOverchargeAlreadyDecided(recStale) && !nfIsOverchargeSuspect(recStale);
+    delete nfOkByCo[co][k815];
+
     delete nfRespByCo[co][kUni];
     delete nfRespByCo[co][kDel];
     delete nfRespByCo[co][kPor];
 
-    if (!mixOk || !allValOk || !allRejOk || !pendOk || !uniOk || !delOk || !porOk || !ocDevFree) {
+    if (!mixOk || !allValOk || !allRejOk || !pendOk || !uniOk || !delOk || !porOk || !ocDevFree || !ok815 || !staleOk) {
       console.warn('[Fretes] CT-e validação / devolução overcharge checks failed', {
-        mixOk, allValOk, allRejOk, pendOk, uniOk, delOk, porOk, ocDevFree,
-        recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor, ocSample
+        mixOk, allValOk, allRejOk, pendOk, uniOk, delOk, porOk, ocDevFree, ok815, staleOk,
+        recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor, rec815, ocSample
       });
     } else console.debug('[Fretes] CT-e validação / devolução overcharge OK');
   } catch (err) {
