@@ -1,5 +1,5 @@
-// fretes.js v1.8.137 — CT-e inválidos Unilog fora da cobrança e de «Possível cobrança a mais»
-const FRETES_JS_VERSION = '1.8.137';
+// fretes.js v1.8.138 — 6 CT-e devolução responsabilidade Delta = OK (custo válido)
+const FRETES_JS_VERSION = '1.8.138';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4398,6 +4398,7 @@ function reEnrichAfterSapLoad() {
     delete nf.dtRef;
     return nf;
   }));
+  currentNFs.forEach(settleAceite);
   currentSummary = computeSummary(currentNFs, currentSummary?.fileName || 'SAP enrich');
   renderAll();
 }
@@ -4452,9 +4453,11 @@ const CTE_FRETE_MIN_UF = {
 };
 
 /**
- * Ajustes de cobrança reconhecidos pela Unilog (v1.8.137).
+ * Ajustes de cobrança reconhecidos (v1.8.138).
  * — Transferências: CT-e a retirar da fatura (listados na aba «NF não validadas…»).
  * — CT-e inválidos: Num. CTE classificados pela Unilog como não validados/aprovados.
+ * — Devoluções Delta (Num. CTE): retorno com responsabilidade Delta = OK / custo válido.
+ *   Lista SEPARADA dos inválidos — continuam na cobrança; saem de «Não esperado» / Unilog.
  * — Anomalias SAP: desconto que zera o saldo das NFs pequenas.
  * — Devoluções Unilog: abate do desconto já lançado no boleto 2Q Nov.
  */
@@ -4473,6 +4476,12 @@ const FTE_COBRANCA_EXCL_CTE = new Set([
   '93900', '93908', '95167', '96424', '95616', '96003', '96951', '97135', '98091', '94550',
   '97436', '98506'
 ]);
+
+/** Devoluções responsabilidade Delta = OK (custo válido). Match por Num. CTE. NÃO entram em FTE_COBRANCA_EXCL_CTE. */
+const FTE_COBRANCA_DEV_DELTA_CTE = new Set([
+  '1696229', '321057', '321667', '321668', '322566', '322567'
+]);
+const FTE_DEV_DELTA_NOTA = 'Devolução responsabilidade Delta — custo válido (ajuste reconhecido).';
 
 function normCteExclKey(numCte) {
   if (numCte == null || numCte === '') return '';
@@ -4494,6 +4503,19 @@ function isCteInvalidUnilog(numCte) {
   return FTE_COBRANCA_EXCL_CTE.has(k) || FTE_COBRANCA_EXCL_CTE.has(String(numCte ?? '').trim());
 }
 
+function isCteDevDeltaOk(numCte) {
+  const k = normCteExclKey(numCte);
+  if (!k) return false;
+  return FTE_COBRANCA_DEV_DELTA_CTE.has(k) || FTE_COBRANCA_DEV_DELTA_CTE.has(String(numCte ?? '').trim());
+}
+
+function stampCteDevDelta(c) {
+  if (!c || !isCteDevDeltaOk(c.numCte)) return c;
+  c.devDeltaOk = true;
+  c.devolucao = true;
+  return c;
+}
+
 function isCteForaCobranca(c) {
   if (!c) return false;
   if (c.cobrancaExcluir) return true;
@@ -4504,12 +4526,52 @@ function billedCtesOf(x) {
   return (x?.ctes || []).filter(c => !isCteForaCobranca(c));
 }
 
-/** Suspeita de cobrança a mais só com CT-e ainda válidos (inválidos Unilog saem). */
+function nfDevDeltaHits(x) {
+  return billedCtesOf(x).filter(c => isCteDevDeltaOk(c.numCte));
+}
+
+/** CT-e ainda na cobrança, sem os retornos Delta reconhecidos — base da suspeita «a mais». */
+function ctesForOverchargeCheck(x) {
+  return billedCtesOf(x).filter(c => num(c.pago) > 0 && !isCteDevDeltaOk(c.numCte));
+}
+
+function findNfRec(nf) {
+  if (nf && typeof nf === 'object' && Array.isArray(nf.ctes)) return nf;
+  return (typeof currentNFs !== 'undefined' ? currentNFs : []).find(n =>
+    String(n.nf) === String(nf) || normNFKey(n.nf) === normNFKey(nf)
+  ) || null;
+}
+
+/** Suspeita de cobrança a mais: CT-e válidos restantes (inválidos Unilog e devoluções Delta saem). */
 function nfIsOverchargeSuspect(x) {
-  if (!x || x.cobrancaExcluir || x.temDevolucao) return false;
-  const billed = billedCtesOf(x).filter(c => num(c.pago) > 0);
+  if (!x || x.cobrancaExcluir) return false;
+  const billed = ctesForOverchargeCheck(x);
   if (billed.length < 2) return false;
+  if (billed.some(c => c.devolucao)) return false;
   return !!aggregateNfPago(billed, x.valorNF ?? x.valorUnilog).identicalDistinct;
+}
+
+/** Devolução por explicar: retornos restantes (os 6 CT-e Delta já estão explicados). */
+function nfIsDevExplainSuspect(x) {
+  if (!x || x.cobrancaExcluir) return false;
+  const billed = ctesForOverchargeCheck(x);
+  if (billed.length < 2) return false;
+  if (!billed.some(c => c.devolucao)) return false;
+  return !!aggregateNfPago(billed, x.valorNF ?? x.valorUnilog).identicalDistinct;
+}
+
+function refreshCobrancaFlags(rec) {
+  if (!rec) return rec;
+  rec.overchargeFlag = nfIsOverchargeSuspect(rec);
+  rec.devExplainFlag = nfIsDevExplainSuspect(rec);
+  if (rec.overchargeFlag) {
+    const billed = ctesForOverchargeCheck(rec);
+    rec.overchargeEach = num(billed.find(c => num(c.pago) > 0)?.pago) || rec.overchargeEach || 0;
+  }
+  if (rec.temDevolucao && rec.nCte > 1 && rec.status === 'flag' && !rec.overchargeFlag) {
+    rec.status = 'dev';
+  }
+  return rec;
 }
 
 /** Valor retirado da cobrança = pago com impostos Unilog (já gross-up 11,25% no pipeline; senão aplica). */
@@ -4672,6 +4734,8 @@ function analyzeCteEntry(cte, idx, valorNF, nCteTotal) {
     explicacao = judgedLine.motivo;
   } else if (nCteTotal === 1) {
     explicacao = judgedLine.motivo;
+  } else if (isCteDevDeltaOk(cte.numCte)) {
+    explicacao = `Devolução responsabilidade Delta — CT-e ${cte.numCte}: ${fmtMoney(pago)} aceite como custo válido (fora da diferença).`;
   } else if (cte.devolucao) {
     explicacao = `Devolução — CT-e ${cte.numCte || ('#' + (idx + 1))}: ${fmtMoney(pago)} (${fmtPct(pct)} da NF). Validar se frete de retorno está correcto.`;
   } else {
@@ -4745,8 +4809,11 @@ function aggregateNfPago(ctes, valorNF) {
 function buildNfRecord(g) {
   const ctesRaw = (g.ctes || []).map(c => ({
     ...c,
-    cobrancaExcluir: isCteInvalidUnilog(c.numCte)
+    cobrancaExcluir: isCteInvalidUnilog(c.numCte),
+    devDeltaOk: isCteDevDeltaOk(c.numCte),
+    devolucao: !!(c.devolucao || isCteDevDeltaOk(c.numCte))
   }));
+  const temDevolucao = !!(g.temDevolucao || ctesRaw.some(c => c.devolucao));
   const exclRaw = ctesRaw.filter(c => c.cobrancaExcluir);
   const billedRaw = ctesRaw.filter(c => !c.cobrancaExcluir);
   const allCteExcl = exclRaw.length > 0 && billedRaw.length === 0;
@@ -4778,14 +4845,14 @@ function buildNfRecord(g) {
   let freteMinBase = 0;
   const uf = normUf(g.uf) || normUf((ctes.find(c => c.uf) || {}).uf);
   // Several distinct CT-e with the same pago (each ~6% + imp. of the whole NF) — no devolução to explain it.
-  const overchargeFlag = !!(identicalDistinct && nCte >= 2 && !g.temDevolucao && !allCteExcl);
+  const overchargeFlag = !!(identicalDistinct && nCte >= 2 && !temDevolucao && !allCteExcl);
   const overchargeEach = overchargeFlag ? num(billedCtes.find(c => num(c.pago) > 0)?.pago) : 0;
   // Same pattern with a devolução: each return needs a responsible party (Delta or Unilog).
-  const devExplainFlag = !!(identicalDistinct && nCte >= 2 && g.temDevolucao);
+  const devExplainFlag = !!(identicalDistinct && nCte >= 2 && temDevolucao);
 
   let status, motivo;
   // Legacy lines (no distinct Num. CTE) repeating the NF-level frete → classify like a single charge.
-  if (nCte === 1 || (coalescedOnce && !g.temDevolucao)) {
+  if (nCte === 1 || (coalescedOnce && !temDevolucao)) {
     const judged = analyzeSingleCteMotivo(pago, esperadoBase, pct, uf);
     status = judged.status;
     motivo = judged.motivo;
@@ -4803,7 +4870,7 @@ function buildNfRecord(g) {
     const pendente = ctes.filter(c => c.validacao === 'pendente').length;
     if (isTdeDiff(diff)) tde = true;
     const tdeNote = tde ? ` Excedente ${fmtMoney(CTE_FIX_SURCHARGE)} = TDE (não é divergência de valor).` : '';
-    if (g.temDevolucao) {
+    if (temDevolucao) {
       status = 'dev';
       motivo = `${nCte} CT-e (${nDev} devolução). Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperadoBase)} — desvio ${fmtMoney(pago - esperadoBase)}. Validar cada CT-e abaixo${pendente ? ` (${pendente} pendentes)` : ''}.${tdeNote}`;
     } else {
@@ -4842,7 +4909,7 @@ function buildNfRecord(g) {
     sapValorMismatch: false,
     nCte, pago, esperado, diff, pct, status, motivo, ctes, tde, uf,
     freteMin, freteMinExtra, freteMinUf, freteMinBase,
-    temDevolucao: g.temDevolucao, dtNF: g.dtNF,
+    temDevolucao, dtNF: g.dtNF,
     dtNFQz: g.dtNFQz || g.dtNF || null,
     qtdCteFromSource: g.qtdCteFromSource || 0,
     pagoCoalescedOnce: !!coalescedOnce,
@@ -4870,14 +4937,28 @@ function settleAceite(rec) {
   let min = 0, tde = 0, devDelta = 0;
   if (rec.freteMin) min = Math.max(0, num(rec.freteMinExtra));
   if (rec.tde) tde = Math.max(0, raw - min);
-  if (rec.temDevolucao && getNfResp(rec.nf)?.resp === 'Delta') {
+
+  const hits = nfDevDeltaHits(rec);
+  hits.forEach(stampCteDevDelta);
+  rec.nDevDeltaCte = hits.length;
+  if (hits.length) rec.temDevolucao = true;
+
+  const resp = effectiveRespForNf(rec.nf, rec);
+  if (resp === 'Delta') {
+    // NF só com o original + retornos Delta (ou só Delta) — todo o excedente é válido.
     devDelta = Math.max(0, raw - min - tde);
     rec.devDelta = true;
+  } else if (hits.length) {
+    // NF mista: só o pago dos CT-e reconhecidos sai da diferença; o resto fica por validar.
+    const hitPago = hits.reduce((s, c) => s + num(c.pago), 0);
+    devDelta = Math.max(0, Math.min(raw - min - tde, hitPago));
+    rec.devDelta = devDelta > 0.005;
   } else {
     rec.devDelta = false;
   }
+
   const mark = getNfOk(rec.nf);
-  const verdict = effectiveVerdictForNf(rec.nf, rec.temDevolucao);
+  const verdict = effectiveVerdictForNf(rec.nf, rec.temDevolucao, rec);
   rec.custoOk = verdict === 'ok' ? 1 : 0;
   rec.custoKo = verdict === 'ko' ? 1 : 0;
   const manual = rec.custoOk ? Math.max(0, raw - min - tde - devDelta) : 0;
@@ -4893,17 +4974,22 @@ function settleAceite(rec) {
   const koMark = ' KO — a reclamar Unilog';
   rec.motivo = String(rec.motivo || '')
     .replace(/ Responsabilidade Delta — o excedente conta como custo válido, fora da diferença\.$/, '')
+    .replace(/ CT-e [0-9, ]+ reconhecido\(s\) como devolução responsabilidade Delta — custo válido\./g, '')
     .replace(/ Validado manualmente — [^.]*\./, '')
     .replace(/ KO — a reclamar Unilog( — [^.]+)?\./, '')
     .replace(/ Fora da cobrança — transferência\./g, '')
     .replace(/ Fora da cobrança — CT-e não validado Unilog\./g, '')
     .replace(/ Desconto anomalia SAP \(Unilog\) — saldo zerado\./g, '');
+  if (hits.length) {
+    const nums = hits.map(c => c.numCte).filter(Boolean).join(', ');
+    rec.motivo += ` CT-e ${nums} reconhecido(s) como devolução responsabilidade Delta — custo válido.`;
+  }
   if (rec.devDelta && devDelta > 0.005) rec.motivo += deltaNote;
   const notaEsc = String(mark?.nota || '').replace(/\s+/g, ' ').trim()
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   if (manual > 0.005) rec.motivo += okMark + (notaEsc || 'custo adicional aceite') + '.';
   else if (rec.custoKo) rec.motivo += koMark + (notaEsc ? ' — ' + notaEsc : '') + '.';
-  return applyCobrancaAjustes(rec);
+  return refreshCobrancaFlags(applyCobrancaAjustes(rec));
 }
 
 /** Transferências / CT-e inválidos fora da fatura + desconto anomalias SAP (Unilog). */
@@ -5168,7 +5254,7 @@ function computeSummary(list, fileName) {
   let nValorMismatch = 0, nSapMatched = 0, nSapMissing = 0;
   let nFreteMin = 0, freteMinExtra = 0;
   let aceiteMin = 0, aceiteTde = 0, aceiteDevDelta = 0, aceiteManual = 0, aceiteDesconto = 0;
-  let nDevDelta = 0, nTde = 0, nValidado = 0;
+  let nDevDelta = 0, nDevDeltaCte = 0, nTde = 0, nValidado = 0;
   let nOneAbove = 0, excessoOne = 0, nMultiAbove = 0, excessoMulti = 0;
   billed.forEach(x => {
     byStatus[x.status]++;
@@ -5187,6 +5273,7 @@ function computeSummary(list, fileName) {
     if (x.freteMin) { nFreteMin++; freteMinExtra += num(x.freteMinExtra); }
     if (x.tde) nTde++;
     if (x.devDelta) nDevDelta++;
+    nDevDeltaCte += Math.round(num(x.nDevDeltaCte)) || nfDevDeltaHits(x).length;
     if (x.custoOk) nValidado++;
     aceiteMin += num(x.aceiteMin);
     aceiteTde += num(x.aceiteTde);
@@ -5217,7 +5304,7 @@ function computeSummary(list, fileName) {
     periodoInicio, periodoFim, byStatus, excessoByStatus, pagoByStatus,
     nUnicoCte, nMultiplosCte, nValorMismatch, nSapMatched, nSapMissing,
     nFreteMin, freteMinExtra, totalAceite,
-    aceiteMin, aceiteTde, aceiteDevDelta, aceiteManual, aceiteDesconto, nDevDelta, nTde, nValidado,
+    aceiteMin, aceiteTde, aceiteDevDelta, aceiteManual, aceiteDesconto, nDevDelta, nDevDeltaCte, nTde, nValidado,
     nOneAbove, excessoOne, nMultiAbove, excessoMulti,
     nExclCobranca: excluded.length, exclPago, nExclCte,
     nDescSap, descSapPago, nSapMissingOpen,
@@ -5612,14 +5699,14 @@ function nfExportRow(x) {
     'CT-e fora da quinzena': x.qzForaCount || 0,
     'Possível cobrança a mais': nfIsOverchargeSuspect(x) ? 'Sim' : 'Não',
     'Devolução por explicar': x.devExplainFlag ? 'Sim' : 'Não',
-    'Responsabilidade devolução': x.temDevolucao ? nfRespLabel(getNfResp(x.nf)?.resp) : '',
-    'Nota devolução': x.temDevolucao ? (getNfResp(x.nf)?.nota || '') : '',
+    'Responsabilidade devolução': x.temDevolucao ? nfRespLabel(effectiveRespForNf(x.nf, x)) : '',
+    'Nota devolução': x.temDevolucao ? (getNfResp(x.nf)?.nota || (nfDevDeltaHits(x).length ? FTE_DEV_DELTA_NOTA : '')) : '',
     'UF destino': x.freteMinUf || x.uf || '',
     'Frete mínimo': x.freteMin ? 'Sim' : 'Não',
     'A mais frete mínimo': x.freteMinExtra || 0,
     'Esperado (6%+imp.)': x.esperado,
     'Adicional válido': x.aceite || 0,
-    'Validação': nfVerdictLabel(nfVerdictOf(getNfOk(x.nf))),
+    'Validação': nfVerdictLabel(effectiveVerdictForNf(x.nf, x.temDevolucao, x)),
     'Observação validação': getNfOk(x.nf)?.nota || '',
     'Adicional validado': x.aceiteManual || 0,
     'Não esperado': x.diff,
@@ -5929,6 +6016,7 @@ function renderAll() {
     <div class="kpi"><div class="label">NFs conformes</div><div class="value">${s.byStatus.ok}</div><div class="sub">${s.totalNF ? fmtPct(s.byStatus.ok / s.totalNF) : '0%'} do total</div></div>
     <div class="kpi flag"><div class="label">NFs a investigar ⚠️</div><div class="value">${s.byStatus.flag}</div><div class="sub">múltiplos CT-e sem devolução</div></div>
     ${overchargeKpiHtml()}
+    ${devDeltaCteKpiHtml()}
     ${devExplainKpiHtml()}
     ${unilogClaimKpiHtml()}
     ${qzDupKpiHtml()}
@@ -5937,6 +6025,12 @@ function renderAll() {
   `;
   kpisEl?.querySelectorAll('[data-cte-goto]').forEach(k => {
     k.addEventListener('click', () => switchCteSub(k.dataset.cteGoto));
+  });
+  kpisEl?.querySelectorAll('[data-cte-scroll]').forEach(k => {
+    k.addEventListener('click', () => {
+      switchCteSub('resumo');
+      $(k.dataset.cteScroll)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   });
   kpisEl?.querySelectorAll('[data-cte-filter]').forEach(k => {
     k.addEventListener('click', () => {
@@ -5996,6 +6090,7 @@ function renderAll() {
   }
 
   renderSubPanels();
+  renderDevDeltaCteBox();
 
   const transpSet = [...new Set(currentNFs.map(x => x.transportador))].sort();
   const tSel = $('filterTransp');
@@ -6199,7 +6294,7 @@ function cobrancaBadge(x) {
 
 function overchargeBadge(x) {
   if (!nfIsOverchargeSuspect(x)) return '';
-  const billedN = billedCtesOf(x).filter(c => num(c.pago) > 0).length;
+  const billedN = ctesForOverchargeCheck(x).length;
   return ` <span class="badge b-overcharge" title="${billedN || x.nCte} CT-e distintos com o mesmo valor (${fmtMoney(x.overchargeEach)} cada) — possível cobrança a mais; excesso ${fmtMoney(x.diff)}">💰 a mais?</span>`;
 }
 
@@ -6213,6 +6308,16 @@ function overchargeKpiHtml() {
     <div class="sub">pago ${fmtMoney(pago)} · excesso ${fmtMoney(excesso)} vs 6%</div></div>`;
 }
 
+function devDeltaCteKpiHtml() {
+  const rows = devDeltaCteRows();
+  if (!rows.length) return '';
+  const nfs = new Set(rows.map(r => String(r.nf)));
+  const aceite = [...nfs].reduce((s, nf) => s + num(findNfRec(nf)?.aceiteDevDelta), 0);
+  return `<div class="kpi qz-kpi-filter" id="fte-devDeltaKpi" data-cte-scroll="devDeltaBox" role="button" tabindex="0" title="Devoluções com responsabilidade Delta — custo válido, fora da diferença">
+    <div class="label">Devolução Delta</div><div class="value">${rows.length}</div>
+    <div class="sub">${nfs.size} NF · ${fmtMoney(aceite)} válido · fora do Δ</div></div>`;
+}
+
 function updateOverchargeTabCount() {
   const el = $('overchargeTabCount');
   if (!el) return;
@@ -6221,7 +6326,7 @@ function updateOverchargeTabCount() {
 }
 
 function overchargeRowData(x) {
-  const ctes = billedCtesOf(x).filter(c => num(c.pago) > 0);
+  const ctes = ctesForOverchargeCheck(x);
   return {
     nf: x.nf, cliente: x.cliente || '', transportador: x.transportador || '',
     numCtes: ctes.map(c => c.numCte).join(', '),
@@ -6280,7 +6385,7 @@ function overchargeExportRows(list) {
       'Cliente': r.cliente,
       'Transportador': r.transportador,
       'Nº CT-e': r.numCtes,
-      'Pago por CT-e': billedCtesOf(x).filter(c => num(c.pago) > 0).map(c => num(c.pago).toFixed(2)).join('; '),
+      'Pago por CT-e': ctesForOverchargeCheck(x).map(c => num(c.pago).toFixed(2)).join('; '),
       'Qtd CT-e': r.nCte,
       'Valor NF': r.valorNF,
       'Total pago': r.pago,
@@ -6351,6 +6456,23 @@ async function loadNfResp(co = fteCompany()) {
 
 function getNfResp(nf, co = fteCompany()) {
   return nfRespByCo[co]?.[normNFKey(nf)] || null;
+}
+
+/**
+ * Responsabilidade efectiva: cloud (se preenchida) ganha; senão, CT-e Delta reconhecidos
+ * só marcam a NF como Delta quando resta no máximo 1 CT-e que não está na lista
+ * (o original + retornos). CT-e extra da mesma NF não são forçados a OK.
+ */
+function effectiveRespForNf(nf, rec) {
+  const cloud = getNfResp(nf)?.resp || '';
+  if (cloud) return cloud;
+  const x = rec && rec.ctes ? rec : findNfRec(nf);
+  if (!x) return '';
+  const billed = billedCtesOf(x).filter(c => num(c.pago) > 0);
+  if (!billed.some(c => isCteDevDeltaOk(c.numCte))) return '';
+  const others = billed.filter(c => !isCteDevDeltaOk(c.numCte));
+  if (others.length <= 1) return 'Delta';
+  return '';
 }
 
 function nfRespLabel(resp) {
@@ -6427,9 +6549,14 @@ function devExplainNFs(list = currentNFs) {
 
 function devExpBadge(x) {
   if (!x?.devExplainFlag) return '';
-  const resp = getNfResp(x.nf)?.resp || '';
+  const resp = effectiveRespForNf(x.nf, x) || '';
   const txt = resp ? `↩ Dev.: ${resp}` : '↩ Dev. por explicar';
   return ` <span class="badge b-devexp${resp ? ' done' : ''}" data-devexp-nf="${fteEscAttr(x.nf)}" title="Devolução com ${x.nCte} CT-e distintos de valor igual — responsabilidade: ${nfRespLabel(resp)}">${txt}</span>`;
+}
+
+function devDeltaBadge(x) {
+  if (!(num(x?.nDevDeltaCte) > 0 || x?.devDelta)) return '';
+  return ` <span class="badge b-ok" title="${fteEscAttr(FTE_DEV_DELTA_NOTA)}">↩ Delta</span>`;
 }
 
 function refreshDevExpBadges(nf) {
@@ -6444,7 +6571,7 @@ function devExpTotals(list = devExplainNFs()) {
   const out = {};
   NF_RESP_OPTIONS.forEach(o => { out[o.value] = { label: o.label, n: 0, pago: 0, excesso: 0, valido: 0 }; });
   list.forEach(x => {
-    const t = out[getNfResp(x.nf)?.resp || ''] || out[''];
+    const t = out[effectiveRespForNf(x.nf, x) || ''] || out[''];
     t.n++;
     t.pago += x.pago;
     t.excesso += x.diff;
@@ -6475,7 +6602,7 @@ function updateDevExpTabCount() {
   const el = $('devExpTabCount');
   if (!el) return;
   const list = devExplainNFs();
-  const open = list.filter(x => !getNfResp(x.nf)?.resp).length;
+  const open = list.filter(x => !effectiveRespForNf(x.nf, x)).length;
   el.textContent = list.length ? `(${open}/${list.length})` : '';
 }
 
@@ -6495,7 +6622,7 @@ function updateDevExpCount() {
   const el = $('devExpCount');
   if (!el) return;
   const list = devExplainNFs();
-  const open = list.filter(x => !getNfResp(x.nf)?.resp).length;
+  const open = list.filter(x => !effectiveRespForNf(x.nf, x)).length;
   el.textContent = list.length ? `${list.length} NF · ${open} por definir` : 'Nenhuma';
 }
 
@@ -6547,11 +6674,13 @@ function respFromVerdict(verdict) {
   return '';
 }
 
-/** Explicit OK/KO, or — for devoluções — Delta→OK e Unilog→KO. */
-function effectiveVerdictForNf(nf, temDevolucao) {
+/** Explicit OK/KO, or — for devoluções — Delta→OK e Unilog→KO (inclui ajuste hardcoded). */
+function effectiveVerdictForNf(nf, temDevolucao, rec) {
   const v = nfVerdictOf(getNfOk(nf));
   if (v) return v;
-  if (temDevolucao) return verdictFromResp(getNfResp(nf)?.resp);
+  const x = rec && rec.ctes ? rec : findNfRec(nf);
+  const resp = effectiveRespForNf(nf, x);
+  if (temDevolucao || resp === 'Delta') return verdictFromResp(resp);
   return '';
 }
 
@@ -6694,7 +6823,7 @@ function custoOkBadge(x) {
 
 function nfVerdictCellsHtml(nf, verdict) {
   const x = (typeof currentNFs !== 'undefined' ? currentNFs : []).find(n => String(n.nf) === String(nf));
-  const v = verdict || effectiveVerdictForNf(nf, x?.temDevolucao);
+  const v = verdict || effectiveVerdictForNf(nf, x?.temDevolucao, x);
   return `<td class="nf-verdict-cell"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(nf)}" data-verdict="ok"${v === 'ok' ? ' checked' : ''} title="OK — custo válido (devolução Delta)"></td>
     <td class="nf-verdict-cell"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(nf)}" data-verdict="ko"${v === 'ko' ? ' checked' : ''} title="KO — a reclamar Unilog"></td>`;
 }
@@ -6963,11 +7092,12 @@ const DEV_EXP_COLUMNS = [
 
 function devExpRowData(x) {
   const e = getNfResp(x.nf);
+  const resp = effectiveRespForNf(x.nf, x);
   return {
     x, nf: x.nf, dtNF: x.dtNF, cliente: x.cliente || '', transportador: x.transportador || '',
-    ctesTxt: (x.ctes || []).map(c => `${c.numCte || '-'}: ${fmtMoney(num(c.pago))}${c.devolucao ? ' (dev.)' : ''}`).join(' · '),
+    ctesTxt: (x.ctes || []).map(c => `${c.numCte || '-'}: ${fmtMoney(num(c.pago))}${c.devolucao ? ' (dev.)' : ''}${isCteDevDeltaOk(c.numCte) ? ' Δ' : ''}`).join(' · '),
     nCte: x.nCte, pago: x.pago, esperado: x.esperado, diff: x.diff, aceiteDevDelta: num(x.aceiteDevDelta),
-    resp: e?.resp || '', respLabel: nfRespLabel(e?.resp), nota: e?.nota || ''
+    resp, respLabel: nfRespLabel(resp), nota: e?.nota || (nfDevDeltaHits(x).length ? FTE_DEV_DELTA_NOTA : '')
   };
 }
 
@@ -7047,6 +7177,79 @@ function exportDevExplainWorkbook() {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(devExpExportRows(list)), 'Devolução por explicar');
   downloadWorkbook(wb, `Devolucao_por_explicar_${fteCompany()}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   fteToast(`${list.length} NF exportadas (devolução por explicar).`);
+}
+
+let devDeltaCteSort = { col: 'pago', dir: -1 };
+const DEV_DELTA_CTE_COLUMNS = [
+  { key: 'nf', label: 'Nota Fiscal', type: 'string' },
+  { key: 'numCte', label: 'Nº CT-e', type: 'string' },
+  { key: 'dtCte', label: 'Data CT-e', type: 'date' },
+  { key: 'pago', label: 'Pago', type: 'number', right: true },
+  { key: 'aceite', label: 'Válido (Delta)', type: 'number', right: true, title: 'Excedente aceite nesta NF como devolução responsabilidade Delta' },
+  { key: 'respLabel', label: 'Responsabilidade', type: 'string' },
+  { key: 'estado', label: 'Estado NF', type: 'string' }
+];
+
+function devDeltaCteRows(list = currentNFs) {
+  const rows = [];
+  (list || []).forEach(x => {
+    if (isForaCobranca(x)) return;
+    nfDevDeltaHits(x).forEach(c => {
+      rows.push({
+        x,
+        nf: x.nf,
+        numCte: String(c.numCte || ''),
+        dtCte: c.dtCte || x.dtNF,
+        pago: num(c.pago),
+        aceite: num(x.aceiteDevDelta),
+        respLabel: nfRespLabel(effectiveRespForNf(x.nf, x) || 'Delta'),
+        estado: (statusMeta[x.status] || {}).label || x.status
+      });
+    });
+  });
+  return rows;
+}
+
+function renderDevDeltaCteBox() {
+  const el = $('devDeltaBox');
+  if (!el) return;
+  const raw = devDeltaCteRows();
+  const rows = sortRows(raw, DEV_DELTA_CTE_COLUMNS, devDeltaCteSort);
+  const nfs = new Set(rows.map(r => String(r.nf)));
+  const aceiteTot = [...nfs].reduce((s, nf) => s + num(findNfRec(nf)?.aceiteDevDelta), 0);
+  const pagoTot = rows.reduce((s, r) => s + num(r.pago), 0);
+  el.innerHTML = `<div class="section-title" style="margin-top:12px;">Devoluções Delta reconhecidas <span class="muted" style="font-weight:400;">${rows.length} CT-e · ${nfs.size} NF · pago ${fmtMoney(pagoTot)} · válido ${fmtMoney(aceiteTot)}</span></div>
+    <p class="anomaly-help">CT-e de retorno com <strong>responsabilidade Delta</strong> (ajuste permanente, match por Nº CT-e). Custo válido: entram em adicionais / aceite e saem de «Não esperado», «A enviar Unilog» e «Possível cobrança a mais». Não são CT-e inválidos Unilog. CT-e extra da mesma NF não ficam automaticamente OK.</p>
+    <div class="tbl-wrap" style="max-height:280px;">
+      <table id="fte-devDeltaCteTable" data-managed-sort="fretes">
+        <thead><tr id="fte-devDeltaCteTableHead"></tr></thead>
+        <tbody id="fte-devDeltaCteTableBody"></tbody>
+      </table>
+    </div>`;
+  renderSortableHead('devDeltaCteTableHead', DEV_DELTA_CTE_COLUMNS, devDeltaCteSort, renderDevDeltaCteBox);
+  const body = $('devDeltaCteTableBody');
+  if (!body) return;
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="${DEV_DELTA_CTE_COLUMNS.length}" class="empty">Nenhum dos 6 CT-e Delta reconhecidos neste pack.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(r => `<tr class="row-clickable" data-nf="${fteEscAttr(r.nf)}">
+      <td>${r.nf}${devDeltaBadge(r.x)}${custoOkBadge(r.x)}</td>
+      <td>${r.numCte || '-'}</td>
+      <td>${fmtDate(r.dtCte)}</td>
+      <td class="right">${fmtMoney(r.pago)}</td>
+      <td class="right">${fmtMoney(r.aceite)}</td>
+      <td>${r.respLabel}</td>
+      <td>${r.estado}</td>
+    </tr>`).join('');
+  body.querySelectorAll('tr.row-clickable').forEach(tr => {
+    tr.addEventListener('click', () => {
+      $('searchNF').value = tr.dataset.nf;
+      switchCteSub('detalhe');
+      renderTable();
+      $('nfTable')?.scrollIntoView({ behavior: 'smooth' });
+    });
+  });
 }
 
 function renderAnomaliesPanel() {
@@ -7419,7 +7622,7 @@ function renderTable() {
       + (x.sapValorMismatch ? ' nf-val-mismatch' : '')
       + (x.sapMissing ? ' nf-sap-missing' : '');
     parts.push(`<tr class="${cls}" data-nf-i="${i}">
-      <td>${x.nf}${qzDupBadge(x)}${qzForaBadge(x)}${freteMinBadge(x)}${overchargeBadge(x)}${devExpBadge(x)}${custoOkBadge(x)}${cobrancaBadge(x)}</td>
+      <td>${x.nf}${qzDupBadge(x)}${qzForaBadge(x)}${freteMinBadge(x)}${overchargeBadge(x)}${devExpBadge(x)}${devDeltaBadge(x)}${custoOkBadge(x)}${cobrancaBadge(x)}</td>
       <td>${fmtDate(x.dtNF)}</td>
       <td>${x.cliente || '-'}</td>
       <td>${x.transportador}</td>
@@ -7480,8 +7683,11 @@ function toggleDetail(tr, x) {
     const inval = isCteForaCobranca(c)
       ? ` <span class="badge b-low" title="CT-e não validado/aprovado pela Unilog — fora da cobrança e de «Possível cobrança a mais»">não validado Unilog</span>`
       : '';
+    const deltaOk = isCteDevDeltaOk(c.numCte)
+      ? ` <span class="badge b-ok" title="${fteEscAttr(FTE_DEV_DELTA_NOTA)}">↩ Delta OK</span>`
+      : '';
     return `<tr class="cte-row${c.validacao !== 'pendente' ? ' cte-row-' + c.validacao : ''}">
-      <td>${c.numCte || '-'}${alsoIn}${fora}${inval}</td>
+      <td>${c.numCte || '-'}${alsoIn}${fora}${inval}${deltaOk}</td>
       <td>${c.dtCte ? new Date(c.dtCte).toLocaleDateString('pt-BR') : '-'}</td>
       <td>${c.tipoOp || '-'}</td>
       <td>${c.devolucao ? 'Sim' : 'Não'}</td>
@@ -7506,17 +7712,19 @@ function toggleDetail(tr, x) {
     <strong>SAP:</strong> ${fmtDate(x.dtNF)} · ${x.cliente || '-'} · Unilog ${fmtMoney(x.valorUnilog ?? x.valorNF)} vs SAP ${fmtMoney(x.valorSAP)}${x.sapValorMismatch ? ` — <span style="color:#b3261e;font-weight:600">Δ relevante ${fmtMoney(x.valorDiff)}</span>` : (x.valorDiff != null && Math.abs(num(x.valorDiff)) > SAP_VALOR_NEAR_EPS ? ` (Δ ${fmtMoney(x.valorDiff)})` : ' — valores alinhados')}
   </p>` : '');
   const okEntry = getNfOk(x.nf);
-  const verdict = effectiveVerdictForNf(x.nf, x.temDevolucao);
+  const verdict = effectiveVerdictForNf(x.nf, x.temDevolucao, x);
   const okBlock = `<p class="nf-ok-edit" style="margin:0 0 8px;font-size:11px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
       <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ok"${verdict === 'ok' ? ' checked' : ''}> OK${x.temDevolucao ? ' <span class="muted" style="font-weight:400">(Delta)</span>' : ''}</label>
       <label style="display:flex;gap:5px;align-items:center;font-weight:600;"><input type="checkbox" class="nf-ok-chk" data-nf="${fteEscAttr(x.nf)}" data-verdict="ko"${verdict === 'ko' ? ' checked' : ''}> KO${x.temDevolucao ? ' <span class="muted" style="font-weight:400">(Unilog)</span>' : ''}</label>
       <input type="text" class="nf-ok-nota" data-nf="${fteEscAttr(x.nf)}" value="${fteEscAttr(okEntry?.nota || '')}" placeholder="${x.temDevolucao ? 'Nota da devolução…' : 'Ex.: carga aérea / a reclamar'}">
       <span class="fte-ok-status muted"></span></p>`;
   const respEntry = x.temDevolucao ? getNfResp(x.nf) : null;
+  const respEff = x.temDevolucao ? effectiveRespForNf(x.nf, x) : '';
+  const respNota = respEntry?.nota || (nfDevDeltaHits(x).length && !respEntry?.nota ? FTE_DEV_DELTA_NOTA : '');
   const respBlock = x.temDevolucao
     ? `<p class="nf-resp-edit" style="margin:0 0 8px;font-size:11px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      <strong>Responsabilidade da devolução:</strong> ${nfRespSelectHtml(x.nf, respEntry?.resp)}
-      ${nfRespNotaHtml(x.nf, respEntry?.nota)} <span class="fte-resp-status muted"></span></p>`
+      <strong>Responsabilidade da devolução:</strong> ${nfRespSelectHtml(x.nf, respEff)}
+      ${nfRespNotaHtml(x.nf, respNota)} <span class="fte-resp-status muted"></span></p>`
     : '';
   dr.innerHTML = `<td colspan="${nfColCount()}"><div class="detail-inner">
     <p class="nf-ok-motivo" style="margin:0 0 6px;"><strong>Análise:</strong> ${x.motivo}</p>
@@ -8016,6 +8224,7 @@ async function _loadSavedFretesFilesImpl(silent = false) {
   refreshQuinzenalCompare();
   if (currentNFs.length) {
     syncAllDevRespVerdicts();
+    currentNFs.forEach(settleAceite);
     currentSummary = computeSummary(currentNFs, currentSummary?.fileName || '');
   }
   syncQzUploadZone();
@@ -10836,5 +11045,45 @@ window.FretesQz = { restoreQuinzenalBackup, qzDupRows };
     } else console.debug('[Fretes] invalid CT-e excl OK');
   } catch (err) {
     console.warn('[Fretes] invalid CT-e excl checks threw', err);
+  }
+})();
+
+(function _debugDevDeltaCte() {
+  try {
+    const nums = ['1696229', '321057', '321667', '321668', '322566', '322567'];
+    const notInExcl = nums.every(n => !FTE_COBRANCA_EXCL_CTE.has(n) && !isCteInvalidUnilog(n));
+    const matchOk = nums.every(n => isCteDevDeltaOk(n))
+      && isCteDevDeltaOk(321057) && isCteDevDeltaOk('0321057') && isCteDevDeltaOk(321057.0)
+      && !isCteDevDeltaOk('88225') && !isCteDevDeltaOk('88567');
+    const esperado = cteEsperado(10000);
+    const recPair = buildNfRecord({
+      nf: 'TEST-DEV-DELTA-PAIR', valorNF: 10000, temDevolucao: false,
+      ctes: [{ numCte: '88225', pago: esperado }, { numCte: '321057', pago: esperado }]
+    });
+    const pairOk = recPair.devDelta && recPair.custoOk === 1 && !nfIsOverchargeSuspect(recPair)
+      && !recPair.devExplainFlag && recPair.diff <= 0.5
+      && recPair.aceiteDevDelta > 0.5
+      && !unilogClaimNFs([recPair]).length
+      && recPair.ctes.some(c => String(c.numCte) === '321057' && c.devDeltaOk && c.devolucao)
+      && recPair.ctes.some(c => String(c.numCte) === '88225' && !c.devDeltaOk);
+    const recMix = buildNfRecord({
+      nf: 'TEST-DEV-DELTA-MIX', valorNF: 10000, temDevolucao: false,
+      ctes: [
+        { numCte: '88225', pago: esperado },
+        { numCte: '88226', pago: esperado },
+        { numCte: '321057', pago: esperado }
+      ]
+    });
+    const mixHits = recMix.ctes.filter(c => c.devDeltaOk).map(c => String(c.numCte));
+    const mixOk = nfIsOverchargeSuspect(recMix) && recMix.custoOk !== 1
+      && recMix.aceiteDevDelta > 0.5 && recMix.diff > 0.5
+      && mixHits.length === 1 && mixHits[0] === '321057'
+      && recMix.ctes.filter(c => !c.devDeltaOk && !c.cobrancaExcluir).length === 2
+      && unilogClaimNFs([recMix]).length === 1;
+    if (!notInExcl || !matchOk || !pairOk || !mixOk) {
+      console.warn('[Fretes] Delta CT-e OK checks failed', { notInExcl, matchOk, pairOk, mixOk, recPair, recMix });
+    } else console.debug('[Fretes] Delta CT-e OK checks OK');
+  } catch (err) {
+    console.warn('[Fretes] Delta CT-e OK checks threw', err);
   }
 })();
