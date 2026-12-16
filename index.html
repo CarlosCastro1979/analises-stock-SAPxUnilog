@@ -579,7 +579,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.148 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.149 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2092,7 +2092,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.148 — KO a enviar fica no não esperado:</strong> o que está na lista para enviar à Unilog (KO ou CT-e rejeitado) <strong>ainda não está aprovado</strong>, por isso não entra em «Ajustes de cobrança». Mantém-se em «Não esperado» até dizeres que a Unilog já aceitou o desconto. O ajuste volta a ser só o aprovado: 82 CT-e (R$ 162.773,06) + devoluções Unilog (R$ 4.804,84) + anomalias SAP (R$ 217,46) = <strong>R$ 167.795,36</strong>.
+        <strong>Atualização v1.8.149 — Anomalias SAP já decididas saem da lista:</strong> as NF <strong>112022</strong>, <strong>505053</strong> e <strong>1164590</strong> já têm desconto Unilog (R$ 217,46) nos ajustes de cobrança. Deixam de aparecer em «Anomalias SAP», que fica só com o que ainda está em aberto.
+        <br><strong>Atualização v1.8.148 — KO a enviar fica no não esperado:</strong> o que está na lista para enviar à Unilog (KO ou CT-e rejeitado) <strong>ainda não está aprovado</strong>, por isso não entra em «Ajustes de cobrança». Mantém-se em «Não esperado» até dizeres que a Unilog já aceitou o desconto. O ajuste volta a ser só o aprovado: 82 CT-e (R$ 162.773,06) + devoluções Unilog (R$ 4.804,84) + anomalias SAP (R$ 217,46) = <strong>R$ 167.795,36</strong>.
         <br><strong>Atualização v1.8.147 — Desconto anomalias SAP nos ajustes:</strong> as NF <strong>112022</strong>, <strong>505053</strong> e <strong>1164590</strong> já tinham o saldo zerado com desconto de <strong>R$ 217,46</strong>. Esse valor entra em «Ajustes de cobrança», junto com os 82 CT-e (R$ 162.773,06) e as devoluções Unilog (R$ 4.804,84). Total do abatimento: <strong>R$ 167.795,36</strong>.
         <br><strong>Atualização v1.8.146 — Não esperado só até validar; devoluções Unilog nos ajustes:</strong> «Não esperado» fica apenas o que ainda não tem decisão e <strong>vai a zero</strong> quando cada NF está decidida. <strong>OK / Delta</strong> → adicionais válidos. <strong>Unilog devolve</strong> (responsabilidade Unilog, KO ou CT-e rejeitado) → ajustes de cobrança. O crédito das devoluções Unilog é <strong>R$ 4.804,84</strong> (boleto 2ª quinzena de Nov) e soma aos 82 CT-e (R$ 162.773,06 c/ imp.). Total do abatimento: <strong>R$ 167.577,90</strong>.
         <br><strong>Atualização v1.8.145 — Validar sai da cobrança a mais + pesquisa NF em todos os menus:</strong> NFs já <strong>OK / Conforme / CT-e Validado</strong> (caixa OK da NF ou todos os CT-e faturados decididos) saem de «Possível cobrança a mais» no mesmo instante — a lista, o chip e o KPI actualizam já; Validar / OK / Rejeitar / KO <strong>grava já</strong> (o debounce ~1 s fica só para notas). Pesquisa <em>Procurar NF ou cliente…</em> em Resumo, Detalhe NF, Anomalias SAP, CT-e Unilog, Por mês, 2 quinzenas, cobrança a mais, Devolução por explicar e A enviar Unilog.
@@ -10888,7 +10889,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.148', function () {
+  load('fretes.js', 'v=1.8.149', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.44', function () {
       load('total-brasil.js', 'v=1.0.2');

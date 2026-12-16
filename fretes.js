@@ -1,5 +1,5 @@
-// fretes.js v1.8.148 — KO a enviar à Unilog fica no não esperado até o desconto ser aprovado
-const FRETES_JS_VERSION = '1.8.148';
+// fretes.js v1.8.149 — anomalias SAP já descontadas saem da lista (ficam só nos ajustes)
+const FRETES_JS_VERSION = '1.8.149';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -5645,8 +5645,8 @@ function computeSummary(list, fileName) {
 
 function getSapAnomalies(list) {
   if (!isSapLoaded()) return [];
-  // Transferências fora da cobrança não entram no saldo de anomalias.
-  return list.filter(x => x.sapMissing && !x.cobrancaExcluir);
+  // Transferências e descontos já aprovados pela Unilog não entram nesta lista.
+  return list.filter(x => x.sapMissing && !x.cobrancaExcluir && !x.cobrancaDescontoSap);
 }
 
 function anomalyExportRow(x) {
@@ -6290,7 +6290,7 @@ function getFilteredNFs() {
   if (transpF) list = list.filter(x => x.transportador === transpF);
   if (mesF) list = list.filter(x => x.mesRef === mesF);
   if (valorDiffF) list = list.filter(x => x.sapValorMismatch);
-  if (sapMissingF) list = list.filter(x => x.sapMissing);
+  if (sapMissingF) list = list.filter(x => x.sapMissing && !x.cobrancaDescontoSap);
   if (qzDupF) list = list.filter(x => x.qzDupCount > 0);
   if (qzForaF) list = list.filter(x => x.qzForaCount > 0);
   if (overchargeF) list = list.filter(nfIsOverchargeSuspect);
@@ -6399,7 +6399,7 @@ function renderAll() {
 
   const sapKpi = s.sapLoaded ? `
     <div class="kpi${s.nValorMismatch ? ' flag' : ''}"><div class="label">Δ valor SAP ≠ Unilog</div><div class="value">${s.nValorMismatch}</div><div class="sub">${s.nSapMatched} NFs cruzadas com SAP</div></div>
-    <div class="kpi${(s.nSapMissingOpen != null ? s.nSapMissingOpen : s.nSapMissing) ? ' flag' : ''}"><div class="label">NF sem SAP</div><div class="value">${s.nSapMissingOpen != null ? s.nSapMissingOpen : s.nSapMissing}</div><div class="sub">${s.nDescSap ? `${s.nDescSap} c/ desconto · ` : ''}anomalias abertas</div></div>` : '';
+    <div class="kpi${(s.nSapMissingOpen != null ? s.nSapMissingOpen : s.nSapMissing) ? ' flag' : ''}"><div class="label">NF sem SAP</div><div class="value">${s.nSapMissingOpen != null ? s.nSapMissingOpen : s.nSapMissing}</div><div class="sub">anomalias em aberto</div></div>` : '';
 
   const kpisEl = $('kpis');
   if (kpisEl) kpisEl.innerHTML = `
@@ -7777,24 +7777,18 @@ function renderAnomaliesPanel() {
 
   const qAnom = cteNfSearchQuery();
   const anomalies = getSapAnomalies(currentNFs).filter(x => nfMatchesCteSearch(x, qAnom));
-  const descSap = anomalies.filter(x => x.cobrancaDescontoSap);
-  const descSapPago = descSap.reduce((s, x) => s + num(x.pago), 0);
-  const descSapAceite = descSap.reduce((s, x) => s + num(x.aceiteDesconto), 0);
-  const openAnom = anomalies.filter(x => !x.cobrancaDescontoSap);
-  const openPago = openAnom.reduce((s, x) => s + num(x.pago), 0);
   const countEl = $('anomaliesCount');
   if (countEl) {
-    const bits = [];
-    if (anomalies.length) bits.push(`${anomalies.length} anomalia(s)`);
-    if (descSap.length) bits.push(`desconto ${fmtMoney(descSapAceite || descSapPago || FTE_COBRANCA_DESC_SAP_TOTAL)} em ajustes de cobrança · saldo aberto ${fmtMoney(Math.max(0, openPago))}`);
-    countEl.textContent = bits.join(' · ') || 'Nenhuma';
+    countEl.textContent = anomalies.length
+      ? `${anomalies.length} anomalia(s) em aberto`
+      : 'Nenhuma em aberto';
   }
 
   const body = $('anomaliesTableBody');
   if (!body) return;
 
   if (!anomalies.length) {
-    body.innerHTML = '<tr><td colspan="10" class="empty">Nenhuma NF do Unilog em falta no SAP — cruzamento OK.</td></tr>';
+    body.innerHTML = '<tr><td colspan="10" class="empty">Nenhuma anomalia SAP em aberto. As NF já descontadas pela Unilog estão nos ajustes de cobrança.</td></tr>';
     return;
   }
 
@@ -7811,7 +7805,7 @@ function renderAnomaliesPanel() {
       <td class="right">${fmtMoney(x.pago)}</td>
       <td><span class="badge ${meta.cls}">${meta.label}</span></td>
       <td>${x.sapAnomalyType || SAP_ANOMALY_TYPE}</td>
-      <td class="anomaly-reason">${x.sapAnomalyReason || buildSapMissingReason(x)}${x.cobrancaDescontoSap ? ' <em>(desconto Unilog — saldo zerado)</em>' : ''}</td>
+      <td class="anomaly-reason">${x.sapAnomalyReason || buildSapMissingReason(x)}</td>
     </tr>`;
   }).join('');
 
