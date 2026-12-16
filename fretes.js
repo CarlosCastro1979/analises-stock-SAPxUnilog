@@ -1,5 +1,5 @@
-// fretes.js v1.8.147 — ajustes de cobrança incluem o desconto das anomalias SAP (R$ 217,46)
-const FRETES_JS_VERSION = '1.8.147';
+// fretes.js v1.8.148 — KO a enviar à Unilog fica no não esperado até o desconto ser aprovado
+const FRETES_JS_VERSION = '1.8.148';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4507,7 +4507,7 @@ const FTE_UNILOG_INVALID_NET_TOTAL = Object.values(FTE_UNILOG_INVALID_NET).reduc
 /** Pago c/ impostos oficial (× 1/0,8875) — KPI Unilog, sem transferências. */
 const FTE_UNILOG_INVALID_GROSS_TOTAL = FTE_UNILOG_INVALID_NET_TOTAL * CTE_TAX_GROSSUP;
 
-/** Ajuste de cobrança = CT-e não validados (c/ imp.) + devoluções Unilog + desconto SAP + KO já decididos. */
+/** Ajuste de cobrança = CT-e não validados (c/ imp.) + devoluções Unilog já aprovadas + desconto SAP. KO a enviar fica no não esperado. */
 function ajusteCobrancaBreakdown(cteGross, extra) {
   const cte = Number(cteGross != null ? cteGross : FTE_UNILOG_INVALID_GROSS_TOTAL) || 0;
   const dev = FTE_COBRANCA_CREDITO_UNILOG_DEV;
@@ -4526,7 +4526,7 @@ function ajusteCobrancaBreakdown(cteGross, extra) {
 
 function ajusteCobrancaSubHtml(cteGross, extra) {
   const a = ajusteCobrancaBreakdown(cteGross, extra);
-  const mais = a.mais > 0.005 ? ` + já decidido KO ${fmtMoney(a.mais)}` : '';
+  const mais = a.mais > 0.005 ? ` + devoluções Unilog acima do crédito ${fmtMoney(a.mais)}` : '';
   return `${a.n} CT-e · ${fmtMoney(a.net)} s/ imp. · ${fmtMoney(a.cte)} c/ imp. + devoluções Unilog ${fmtMoney(a.dev)} + anomalias SAP ${fmtMoney(a.sap)}${mais}`;
 }
 
@@ -5165,18 +5165,16 @@ function settleAceite(rec) {
   rec.aceiteManual = manual;
   rec.aceiteDesconto = 0;
   rec.aceite = min + tde + devDelta + manual;
-  // Decidido: OK/Delta fica em adicionais válidos. Unilog devolve (KO, responsabilidade
-  // Unilog, ou CT-e rejeitado) sai do não esperado e vai para ajustes de cobrança.
-  // Sem decisão, o excedente fica no não esperado até haver validação.
+  // OK / Delta fica em adicionais válidos. Devolução com responsabilidade Unilog
+  // (crédito já aprovado no boleto) sai do não esperado e vai para ajustes.
+  // KO e CT-e rejeitado são só a lista a enviar: ficam no não esperado até a
+  // Unilog aprovar o desconto.
   rec.ajusteDevolvido = 0;
   rec.ajusteDevOficial = false;
   const refund = Math.max(0, remain - manual);
-  const decidedRefund = resp === 'Unilog'
-    || verdict === 'ko'
-    || (cteSum.complete && cteSum.nRej > 0 && cteSum.nPend === 0);
-  if (refund > 0.005 && decidedRefund) {
+  if (refund > 0.005 && resp === 'Unilog') {
     rec.ajusteDevolvido = refund;
-    rec.ajusteDevOficial = resp === 'Unilog';
+    rec.ajusteDevOficial = true;
   }
   rec.diff = raw - rec.aceite - rec.ajusteDevolvido;
   const deltaNote = ' Responsabilidade Delta — o excedente conta como custo válido, fora da diferença.';
@@ -5623,7 +5621,7 @@ function computeSummary(list, fileName) {
   const exclPagoCteNet = FTE_UNILOG_INVALID_NET_TOTAL;
   const exclPagoCte = FTE_UNILOG_INVALID_GROSS_TOTAL;
   const exclPago = exclPagoCte;
-  const ajusteParts = ajusteCobrancaBreakdown(exclPagoCte, ajusteDevExtra + ajusteDevAcima);
+  const ajusteParts = ajusteCobrancaBreakdown(exclPagoCte, ajusteDevAcima);
   const ajusteCobranca = ajusteParts.total;
   const ajusteCobrancaNet = exclPagoCteNet;
 
@@ -6409,13 +6407,13 @@ function renderAll() {
     <div class="kpi"><div class="label">Total pago (frete)</div><div class="value">${fmtMoney(s.totalPago)}</div><div class="sub">${fmtPct(s.pctPagoSobreNF)} sobre faturação (meta: 6% + 11,25%)</div></div>
     <div class="kpi"><div class="label">Esperado (6%+imp.)</div><div class="value">${fmtMoney(s.totalEsperado)}</div><div class="sub">só o contratual</div></div>
     <div class="kpi"><div class="label">Adicionais válidos</div><div class="value">${fmtMoney(s.totalAceite || 0)}</div><div class="sub">mín ${fmtMoney(s.aceiteMin || 0)} · TDE ${fmtMoney(s.aceiteTde || 0)} · dev. Delta ${fmtMoney(s.aceiteDevDelta || 0)} · validado ${fmtMoney(s.aceiteManual || 0)} · fora do Δ</div></div>
-    <div class="kpi flag" title="Só fica aqui até ter validação. OK ou responsabilidade Delta → adicionais válidos. Unilog devolve o dinheiro → ajustes de cobrança. Quando tudo estiver decidido, vai a zero.">
+    <div class="kpi flag" title="Pendente de validação e KO ainda não aprovado pela Unilog. OK ou responsabilidade Delta → adicionais válidos. Só sai daqui o desconto que a Unilog já aprovou.">
       <div class="label">Não esperado</div><div class="value">${fmtMoney(s.excesso)}</div>
-      <div class="sub">pendente de validação · 1 CT-e: ${s.nOneAbove || 0} · multi: ${s.nMultiAbove || 0} · vai a zero (OK → válidos, Unilog devolve → ajustes)</div></div>
-    <div class="kpi qz-kpi-filter" data-cte-goto="errosret" role="button" tabindex="0" title="Abatimento: ${FTE_COBRANCA_EXCL_CTE.size} CT-e não validados pela Unilog + devoluções de responsabilidade Unilog (R$ ${FTE_COBRANCA_CREDITO_UNILOG_DEV.toFixed(2).replace('.', ',')}, eles devolvem). Transferências 4555… nunca foram pagas e não entram.">
+      <div class="sub">pendente de validação · 1 CT-e: ${s.nOneAbove || 0} · multi: ${s.nMultiAbove || 0} · KO a enviar fica aqui até a Unilog aprovar</div></div>
+    <div class="kpi qz-kpi-filter" data-cte-goto="errosret" role="button" tabindex="0" title="Abatimento já aprovado pela Unilog: ${FTE_COBRANCA_EXCL_CTE.size} CT-e não validados + devoluções (R$ ${FTE_COBRANCA_CREDITO_UNILOG_DEV.toFixed(2).replace('.', ',')}) + anomalias SAP. KO a enviar ainda não entra.">
       <div class="label">Ajustes de cobrança</div>
-      <div class="value">${fmtMoney(-(s.ajusteCobranca || ajusteCobrancaBreakdown(s.exclPagoCte, (s.ajusteDevExtra || 0) + (s.ajusteDevAcima || 0)).total))}</div>
-      <div class="sub">${ajusteCobrancaSubHtml(s.exclPagoCte, (s.ajusteDevExtra || 0) + (s.ajusteDevAcima || 0))}</div>
+      <div class="value">${fmtMoney(-(s.ajusteCobranca || ajusteCobrancaBreakdown(s.exclPagoCte, s.ajusteDevAcima || 0).total))}</div>
+      <div class="sub">${ajusteCobrancaSubHtml(s.exclPagoCte, s.ajusteDevAcima || 0)}</div>
     </div>
     <div class="kpi flag qz-kpi-filter" data-cte-filter="filterOneAbove" role="button" tabindex="0" title="Ver NFs com 1 CT-e e custo acima do esperado">
       <div class="label">1 CT-e acima</div><div class="value">${s.nOneAbove || 0}</div>
@@ -6457,7 +6455,7 @@ function renderAll() {
 
   const reconcileBox = $('reconcileBox');
   const creditoRec = num(s.creditoUnilogDev);
-  const refundInPago = creditoRec + num(s.ajusteDevAcima) + num(s.ajusteDevExtra);
+  const refundInPago = creditoRec + num(s.ajusteDevAcima);
   const reconcilia = num(s.totalEsperado) + num(s.totalAceite) + num(s.excesso) + refundInPago;
   if (reconcileBox) reconcileBox.innerHTML = `
     <div class="reconcile">
@@ -6474,8 +6472,8 @@ function renderAll() {
         <span class="chip">${fmtMoney(refundInPago)} Unilog devolve</span>
         <span style="color:var(--gray);font-size:12px;">(${Math.abs(s.totalPago - reconcilia) < 0.05 ? '✓ bate certo' : 'verificar arredondamentos'})</span>
       </div>
-      <div style="margin-top:8px;font-size:11px;color:var(--muted);">Não esperado fica só até haver validação (<strong>${s.nOneAbove || 0}</strong> NF com 1 CT-e, ${fmtMoney(s.excessoOne || 0)} + <strong>${s.nMultiAbove || 0}</strong> NF com 2+ CT-e, ${fmtMoney(s.excessoMulti || 0)}). OK → adicionais válidos. Unilog devolve → ajustes. Quando estiver tudo decidido, vai a zero.</div>
-      ${`<div style="margin-top:6px;font-size:11px;color:var(--muted);">Ajustes de cobrança (abatimento): <strong>${s.nExclCte || FTE_COBRANCA_EXCL_CTE.size} CT-e</strong> não validados (−${fmtMoney(s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL)} c/ imp. · ${fmtMoney(s.ajusteCobrancaNet || s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL)} s/ imp.) + devoluções Unilog −${fmtMoney(creditoRec)}${num(s.ajusteDevExtra) + num(s.ajusteDevAcima) > 0.005 ? ` + KO já decidido −${fmtMoney(num(s.ajusteDevExtra) + num(s.ajusteDevAcima))}` : ''} + anomalias SAP −${fmtMoney(FTE_COBRANCA_DESC_SAP_TOTAL)} (NF 112022, 505053, 1164590) = <strong>−${fmtMoney(s.ajusteCobranca || 0)}</strong>${s.exclPagoTransf ? ` · transf. ${fmtMoney(s.exclPagoTransf)} nunca pagas (fora do ajuste)` : ''}</div>`}
+      <div style="margin-top:8px;font-size:11px;color:var(--muted);">Não esperado inclui o que ainda não foi validado (<strong>${s.nOneAbove || 0}</strong> NF com 1 CT-e, ${fmtMoney(s.excessoOne || 0)} + <strong>${s.nMultiAbove || 0}</strong> NF com 2+ CT-e, ${fmtMoney(s.excessoMulti || 0)}) e o KO a enviar à Unilog. OK → adicionais válidos. Só o desconto já aprovado pela Unilog sai daqui para ajustes.</div>
+      ${`<div style="margin-top:6px;font-size:11px;color:var(--muted);">Ajustes de cobrança (abatimento já aprovado): <strong>${s.nExclCte || FTE_COBRANCA_EXCL_CTE.size} CT-e</strong> não validados (−${fmtMoney(s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL)} c/ imp. · ${fmtMoney(s.ajusteCobrancaNet || s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL)} s/ imp.) + devoluções Unilog −${fmtMoney(creditoRec)}${num(s.ajusteDevAcima) > 0.005 ? ` + acima do crédito −${fmtMoney(s.ajusteDevAcima)}` : ''} + anomalias SAP −${fmtMoney(FTE_COBRANCA_DESC_SAP_TOTAL)} (NF 112022, 505053, 1164590) = <strong>−${fmtMoney(s.ajusteCobranca || 0)}</strong>${s.exclPagoTransf ? ` · transf. ${fmtMoney(s.exclPagoTransf)} nunca pagas (fora do ajuste)` : ''}. KO a enviar fica no não esperado.</div>`}
     </div>`;
 
   const bd = [
@@ -6484,7 +6482,7 @@ function renderAll() {
     { key: 'min', cls: 'bd-min', title: 'Acima do esperado', desc: '1 CT-e acima de 6% + impostos, e o pago não é o frete mínimo da UF nem a TDE de R$ 165. Ex.: aéreo, cobrança fora do contrato — podes marcar OK se for válido.' },
     { key: 'dev', cls: 'bd-dev', title: 'Com devolução', desc: 'Retorno assinalado. Com responsabilidade Delta o excedente sai da diferença e fica em adicionais válidos.' },
     { key: 'flag', cls: 'bd-flag', title: '⚠️ Sem devolução — investigar', desc: 'Múltiplos CT-e sem devolução — cada um pode cobrar % sobre a NF inteira.' },
-    { key: 'parcial', cls: 'bd-parcial', title: 'Validado parcial (OK+KO)', desc: 'Alguns CT-e aceites e outros rejeitados. Os rejeitados ficam a enviar à Unilog.' },
+    { key: 'parcial', cls: 'bd-parcial', title: 'Validado parcial (OK+KO)', desc: 'Alguns CT-e aceites e outros rejeitados. Os rejeitados ficam a enviar à Unilog e no não esperado, até o desconto ser aprovado.' },
     { key: 'ko', cls: 'bd-ko', title: 'KO — a reclamar Unilog', desc: 'Todos os CT-e faturados foram rejeitados. O excesso fica a enviar à Unilog.' },
     { key: 'low', cls: 'bd-low', title: 'Abaixo do esperado', desc: '1 CT-e abaixo de 5,9% da NF depois de tirar os impostos — pagou menos que os 6% + 11,25%.' },
   ];
@@ -7360,7 +7358,7 @@ function unilogClaimAmt(x) {
   return num(x?.diff) + num(x?.ajusteDevolvido);
 }
 
-/** NFs com custo ainda por aceitar (não OK) — a enviar à Unilog. O que já está decidido como devolução Unilog conta em ajustes, mas continua nesta lista. */
+/** NFs com custo ainda por aceitar (não OK) — a enviar à Unilog. KO fica no não esperado até o desconto ser aprovado; a devolução Unilog já aprovada conta em ajustes e continua nesta lista. */
 function unilogClaimNFs(list = currentNFs) {
   return (list || []).filter(x => !isForaCobranca(x) && !x.custoOk && unilogClaimAmt(x) > 0.5);
 }
@@ -11003,7 +11001,7 @@ function renderResumoTotal() {
       <div class="kpi flag" title="Abatimento: ${FTE_COBRANCA_EXCL_CTE.size} CT-e não validados pela Unilog + devoluções Unilog R$ 4.804,84 + anomalias SAP R$ 217,46. Transferências 4555… nunca pagas, fora deste número.">
         <div class="label">Ajustes de cobrança</div>
         <div class="value">${fmtMoney(-(currentSummary?.ajusteCobranca || ajusteCobrancaBreakdown(r.exclCteInvalidos).total))}</div>
-        <div class="sub">${ajusteCobrancaSubHtml(r.exclCteInvalidos, num(currentSummary?.ajusteDevExtra) + num(currentSummary?.ajusteDevAcima))}</div></div>
+        <div class="sub">${ajusteCobrancaSubHtml(r.exclCteInvalidos, num(currentSummary?.ajusteDevAcima))}</div></div>
       <div class="kpi${Math.abs(r.deltaQzB2b) > 1 ? ' flag' : ''}"><div class="label">Δ CT-e vs QZ B2B</div>
         <div class="value">${fmtMoney(r.deltaQzB2b)}</div><div class="sub">Frete CT-e − frete quinzenal B2B</div></div>`;
   }
@@ -11760,8 +11758,8 @@ window.FretesDebug = {
     });
     const mixOk = recMix.status === 'parcial'
       && recMix.custoOk !== 1 && recMix.custoKo === 1
-      && recMix.diff <= 0.5
-      && Math.abs(recMix.ajusteDevolvido - 2057.45) < 0.05
+      && Math.abs(recMix.diff - 2057.45) < 0.05
+      && recMix.ajusteDevolvido < 0.05
       && !nfIsOverchargeSuspect(recMix)
       && unilogClaimNFs([recMix]).length === 1;
 
@@ -11783,7 +11781,7 @@ window.FretesDebug = {
       ]
     });
     const allRejOk = recAllRej.status === 'ko' && recAllRej.custoKo === 1 && recAllRej.custoOk !== 1
-      && recAllRej.diff <= 0.5 && recAllRej.ajusteDevolvido > 0.5 && !nfIsOverchargeSuspect(recAllRej)
+      && Math.abs(recAllRej.diff - 2057.45) < 0.05 && recAllRej.ajusteDevolvido < 0.05 && !nfIsOverchargeSuspect(recAllRej)
       && unilogClaimNFs([recAllRej]).length === 1;
 
     const recPend = buildNfRecord({
