@@ -1,5 +1,5 @@
-// fretes.js v1.8.155 — Excel Unilog inclui o TDE que não foi cobrado
-const FRETES_JS_VERSION = '1.8.155';
+// fretes.js v1.8.157 — Excel Unilog com aba resumo (positivo, negativo e saldo)
+const FRETES_JS_VERSION = '1.8.157';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -6936,7 +6936,7 @@ function sheetOrHeaders(rows, headers) {
   return rows.length ? XLSX.utils.json_to_sheet(rows) : XLSX.utils.aoa_to_sheet([headers]);
 }
 
-/** Um ficheiro para a Unilog: 2 quinzenas, devoluções e reentregas por aprovar, e TDE que não foi cobrado. */
+/** Um ficheiro para a Unilog: resumo, 2 quinzenas, devoluções e reentregas por aprovar, e TDE que não foi cobrado. */
 function unilogPackRows() {
   const nota = (nf) => String((getNfResp(nf) || {}).nota || '').replace(/\s+/g, ' ').trim();
   const dev = (currentNFs || [])
@@ -6945,7 +6945,7 @@ function unilogPackRows() {
   const reent = (currentNFs || [])
     .filter(x => nfIsReentrega(x) && culpaRespOf(x) === 'Unilog')
     .sort((a, b) => reentregaPagoOf(b) - reentregaPagoOf(a));
-  const devHeaders = ['Nota Fiscal', 'Cliente', 'Data NF', 'Transportador', 'Nº CT-e', 'Tipo operação', 'Valor a reembolsar', 'Nota'];
+  const devHeaders = ['Nota Fiscal', 'Cliente', 'Data NF', 'Transportador', 'Nº CT-e', 'Tipo operação', 'Valor do CT-e', 'Valor a reembolsar', 'Nota'];
   const reHeaders = ['Nota Fiscal', 'Cliente', 'Data NF', 'Transportador', 'Nº CT-e a 3%', 'Valor a aprovar', 'Nota'];
   const dupHeaders = ['Nota Fiscal', 'Cliente', 'Nº CT-e', 'Data CT-e', '1ª quinzena', 'Ficheiro 1ª', 'Valor 1ª', 'Repetido em', 'Ficheiro repetido', 'Valor repetido (a reclamar)', 'Estado NF'];
   const tdeHeaders = ['Nota Fiscal', 'Cliente', 'Data NF', 'Pago', 'Esperado', 'Por cobrar'];
@@ -6960,6 +6960,10 @@ function unilogPackRows() {
   const devRows = dev.map(x => {
     const marked = billedCtesOf(x).filter(c => c.devolucao);
     const lines = marked.length ? marked : billedCtesOf(x);
+    const devPago = lines.reduce((s, c) => s + num(c.pago), 0);
+    // O excesso acima de 6% é o que se reclama quando há o CT-e normal mais o retorno.
+    // Se a devolução é o único CT-e e fecha nos 6%, o reembolso é o frete desse CT-e.
+    const excesso = num(x.diff);
     return {
       'Nota Fiscal': x.nf,
       'Cliente': x.cliente || '',
@@ -6967,7 +6971,8 @@ function unilogPackRows() {
       'Transportador': x.transportador || '',
       'Nº CT-e': lines.map(c => c.numCte).filter(Boolean).join(', '),
       'Tipo operação': lines.map(c => c.tipoOp).filter(Boolean).join(', '),
-      'Valor a reembolsar': num(x.diff),
+      'Valor do CT-e': devPago,
+      'Valor a reembolsar': excesso > 0.05 ? excesso : devPago,
       'Nota': nota(x.nf)
     };
   });
@@ -6989,20 +6994,52 @@ function unilogPackRows() {
   };
 }
 
+function sumPackCol(rows, key) {
+  const raw = (rows || []).reduce((s, r) => s + num(r[key]), 0);
+  return Math.round(raw * 100) / 100;
+}
+
+/** Positivo = Unilog cobrou a mais. Negativo = Unilog ainda não cobrou (TDE). */
+function unilogPackSummaryAoA(pack) {
+  const dup = sumPackCol(pack.dupRows, 'Valor repetido (a reclamar)');
+  const dev = sumPackCol(pack.devRows, 'Valor a reembolsar');
+  const re = sumPackCol(pack.reRows, 'Valor a aprovar');
+  const tde = sumPackCol(pack.tdeRows, 'Por cobrar');
+  const pos = Math.round((dup + dev + re) * 100) / 100;
+  const neg = tde;
+  return {
+    pos, neg, saldo: pos - neg,
+    aoa: [
+      ['Rubrica', 'Quantidade', 'Positivo', 'Negativo'],
+      ['CT-e cobrado em 2 quinzenas', pack.dupRows.length, dup, ''],
+      ['Devoluções por aprovar', pack.devRows.length, dev, ''],
+      ['Reentregas por aprovar', pack.reRows.length, re, ''],
+      ['TDE que a Unilog não cobrou', pack.tdeRows.length, '', neg],
+      ['Total', '', pos, neg],
+      ['Saldo a validar (positivo − negativo)', '', pos - neg, ''],
+      [],
+      ['Positivo = a Unilog cobrou a mais e ainda está por validar. Negativo = a Unilog ainda não cobrou (TDE).']
+    ]
+  };
+}
+
 function exportUnilogPackWorkbook() {
   const pack = unilogPackRows();
   if (!pack.devRows.length && !pack.reRows.length && !pack.dupRows.length && !pack.tdeRows.length) {
     fteToast('Nada para enviar à Unilog.');
     return;
   }
+  const summary = unilogPackSummaryAoA(pack);
+  const resumo = XLSX.utils.aoa_to_sheet(summary.aoa);
+  resumo['!cols'] = [{ wch: 46 }, { wch: 14 }, { wch: 16 }, { wch: 16 }];
   const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, resumo, 'Resumo');
   XLSX.utils.book_append_sheet(wb, sheetOrHeaders(pack.dupRows, pack.dupHeaders), 'CT-e 2 quinzenas');
   XLSX.utils.book_append_sheet(wb, sheetOrHeaders(pack.devRows, pack.devHeaders), 'Devoluções por aprovar');
   XLSX.utils.book_append_sheet(wb, sheetOrHeaders(pack.reRows, pack.reHeaders), 'Reentregas por aprovar');
   XLSX.utils.book_append_sheet(wb, sheetOrHeaders(pack.tdeRows, pack.tdeHeaders), 'Por cobrar Unilog');
   downloadWorkbook(wb, `Para_Unilog_${new Date().toISOString().slice(0, 10)}.xlsx`);
-  const tdeSum = pack.tdeRows.reduce((s, r) => s + num(r['Por cobrar']), 0);
-  fteToast(`Excel para a Unilog: ${pack.dupRows.length} CT-e em 2 quinzenas, ${pack.devRows.length} devoluções, ${pack.reRows.length} reentregas, ${pack.tdeRows.length} por cobrar (${fmtMoney(tdeSum)}).`);
+  fteToast(`Excel para a Unilog: positivo ${fmtMoney(summary.pos)} − negativo ${fmtMoney(summary.neg)} = saldo ${fmtMoney(summary.saldo)}.`);
 }
 
 function overchargeNFs(list = currentNFs) {
