@@ -1,5 +1,5 @@
-// fretes.js v1.8.158 — não esperado é só o que ainda não tem culpa
-const FRETES_JS_VERSION = '1.8.158';
+// fretes.js v1.8.164 — reentrega: TDE uma vez no primeiro CT-e; o segundo a 3% ou metade vai para a lista
+const FRETES_JS_VERSION = '1.8.164';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4785,6 +4785,50 @@ function ctePagoIsReentrega(pago, valorNF) {
   return Math.abs(net - CTE_REENT_PCT) <= CTE_REENT_TOL;
 }
 
+/**
+ * Primeiro CT-e = 6% + impostos, com a TDE no máximo uma vez.
+ * Reentrega = outro CT-e a 3% da NF, ou metade do primeiro.
+ */
+function splitCtesReentrega(ctes, valorNF) {
+  const billed = (ctes || []).filter(c => c && num(c.pago) > 0 && !c.cobrancaExcluir);
+  if (billed.length < 2) return null;
+  const v = num(valorNF);
+  const esperado = cteEsperado(v);
+  if (!(esperado > 1)) return null;
+  const tdeGross = CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP;
+  const near = (a, b) => Math.abs(num(a) - num(b)) <= Math.max(1, Math.abs(num(b)) * 0.015);
+  const tipoRe = c => /re\s*-?\s*entrega/i.test(String(c?.tipoOp || ''));
+  const extrasOf = (base) => billed.filter(c => c !== base && (
+    tipoRe(c)
+    || ctePagoIsReentrega(c.pago, v)
+    || near(c.pago, num(base.pago) / 2)
+    || near(c.pago, esperado / 2)
+  ));
+  let best = null;
+  billed.forEach(c => {
+    const p = num(c.pago);
+    const asPlain = near(p, esperado);
+    const asTde = near(p, esperado + tdeGross);
+    if (!asPlain && !asTde) return;
+    const reent = extrasOf(c);
+    if (!reent.length) return;
+    const score = reent.length * 10 + (asTde ? 1 : 0);
+    if (!best || score > best.score) {
+      best = {
+        base: c,
+        reent,
+        tdeUmaVez: asTde && !asPlain,
+        tdeNoBase: asTde ? Math.max(0, p - esperado) : 0,
+        score
+      };
+    }
+  });
+  if (best) return best;
+  const reent = billed.filter(c => ctePagoIsReentrega(c.pago, v) || tipoRe(c));
+  if (!reent.length) return null;
+  return { base: null, reent, tdeUmaVez: false, tdeNoBase: 0 };
+}
+
 function fmtPp(v) { return (v * 100).toFixed(2) + ' p.p.'; }
 
 function isTdeDiff(diff) {
@@ -5043,8 +5087,8 @@ function buildNfRecord(g) {
   let freteMinBase = 0;
   const uf = normUf(g.uf) || normUf((ctes.find(c => c.uf) || {}).uf);
   const billedForOc = billedCtes.filter(c => num(c.pago) > 0 && !isCteDevDeltaOk(c.numCte));
-  const reentNow = billedCtes.filter(c => num(c.pago) > 0).length >= 2
-    && billedForOc.some(c => ctePagoIsReentrega(c.pago, g.valorNF));
+  const splitRe = splitCtesReentrega(billedCtes, g.valorNF);
+  const reentNow = !!(splitRe && splitRe.reent.length);
   const overchargeFlag = !!(!allCteExcl && !temDevolucao && !reentNow && billedForOc.length >= 2);
   const overchargeEach = overchargeFlag ? num(billedForOc.find(c => num(c.pago) > 0)?.pago) : 0;
   // Same pattern with a devolução: each return needs a responsible party (Delta or Unilog).
@@ -5077,6 +5121,7 @@ function buildNfRecord(g) {
       status = 'flag';
       motivo = `${nCte} CT-e sem devolução. Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) — desvio ${fmtMoney(pago - esperadoBase)}. Cada CT-e precisa de validação individual${pendente ? ` (${pendente} pendentes)` : ''}.${tdeNote}`;
     }
+    if (splitRe && splitRe.tdeUmaVez) tde = true;
   }
 
   const qzDupCtes = ctes.filter(c => c.qzAlsoIn?.length && !c.cobrancaExcluir);
@@ -5102,10 +5147,11 @@ function buildNfRecord(g) {
   if (devExplainFlag) {
     motivo += ` ↩ Devolução por explicar: ${nCte} CT-e distintos com o mesmo valor — indicar responsabilidade (Delta ou Unilog).`;
   }
-  const reentLines = billedCtes.filter(c => num(c.pago) > 0 && ctePagoIsReentrega(c.pago, g.valorNF));
+  const reentLines = splitRe ? splitRe.reent : [];
   if (reentLines.length && billedCtes.filter(c => num(c.pago) > 0).length >= 2) {
     const reentPago = reentLines.reduce((s, c) => s + num(c.pago), 0);
-    motivo += ` 🔁 Reentrega: ${reentLines.length} CT-e a 3% + impostos (${fmtMoney(reentPago)}, metade dos 6%).`;
+    const tdeNota = splitRe && splitRe.tdeUmaVez ? ` TDE ${fmtMoney(splitRe.tdeNoBase)} só no primeiro CT-e.` : '';
+    motivo += ` 🔁 Reentrega: ${reentLines.length} CT-e (${fmtMoney(reentPago)}).${tdeNota}`;
   }
 
   if (exclPagoCte > 0.005) {
@@ -5118,6 +5164,8 @@ function buildNfRecord(g) {
     sapFound: false, sapMissing: false, sapAnomalyType: '', sapAnomalyReason: '',
     sapValorMismatch: false,
     nCte, pago, esperado, diff, pct, status, motivo, ctes, tde, uf,
+    tdeUmaVez: !!(splitRe && splitRe.tdeUmaVez),
+    tdeNoBase: splitRe ? num(splitRe.tdeNoBase) : 0,
     freteMin, freteMinExtra, freteMinUf, freteMinBase,
     temDevolucao, dtNF: g.dtNF,
     dtNFQz: g.dtNFQz || g.dtNF || null,
@@ -5146,7 +5194,13 @@ function settleAceite(rec) {
   const raw = num(rec.pago) - base;
   let min = 0, tde = 0, devDelta = 0;
   if (rec.freteMin) min = Math.max(0, num(rec.freteMinExtra));
-  if (rec.tde) tde = Math.max(0, raw - min);
+  if (rec.tde) {
+    const aberto = Math.max(0, raw - min);
+    if (rec.tdeUmaVez) {
+      const cap = num(rec.tdeNoBase) > 0 ? num(rec.tdeNoBase) : CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP;
+      tde = Math.min(aberto, cap);
+    } else tde = aberto;
+  }
 
   const hits = nfDevDeltaHits(rec);
   hits.forEach(stampCteDevDelta);
@@ -5186,9 +5240,10 @@ function settleAceite(rec) {
   rec.aceiteManual = manual;
   rec.aceiteDesconto = 0;
   rec.aceite = min + tde + devDelta + manual;
-  // OK / Delta fica em adicionais válidos. Culpa Unilog e KO ficam no não
-  // esperado até haver uma lista de CT-e que a Unilog já aceitou descontar.
-  // O crédito já fechado (boleto) sai no total, não NF a NF.
+  // OK / Delta fica em adicionais válidos (assumido). Culpa Unilog e o que
+  // ainda ninguém assumiu ficam no não esperado até a Unilog validar a NF ou
+  // o CT-e — aí saem da lista e entram nos ajustes. O crédito do boleto já
+  // validado sai no total, não NF a NF.
   rec.ajusteDevolvido = 0;
   rec.ajusteDevOficial = false;
   const refund = Math.max(0, remain - manual);
@@ -5557,6 +5612,29 @@ function isForaCobranca(x) {
   return !!(x && (x.cobrancaExcluir || x.cobrancaDescontoSap));
 }
 
+/**
+ * Parte o que ainda não está nos ajustes:
+ * não esperado = culpa Unilog por validar + CT-e repetido noutra quinzena;
+ * responsabilidade por apurar = cobrado e ainda sem decisão (nem Delta, nem Unilog, nem OK).
+ * O crédito de devoluções já no boleto sai da fila Unilog (já está nos ajustes).
+ */
+function naoEsperadoParts(excessoUnilog, excessoAberto, qzDup, credito) {
+  const creditoUnilogDev = Number(credito != null ? credito : FTE_COBRANCA_CREDITO_UNILOG_DEV) || 0;
+  const unilog = Math.max(0, num(excessoUnilog));
+  const aberto = num(excessoAberto);
+  const dup = Math.max(0, num(qzDup));
+  const creditoNaFila = Math.min(creditoUnilogDev, unilog);
+  const unilogPorValidar = unilog - creditoNaFila;
+  const naoAssumido = aberto - (creditoUnilogDev - creditoNaFila);
+  return {
+    unilogPorValidar,
+    naoAssumido,
+    qzDup: dup,
+    creditoNaFila,
+    total: unilogPorValidar + naoAssumido + dup
+  };
+}
+
 function computeSummary(list, fileName) {
   // Transferências + anomalias SAP com desconto saem dos totais de cobrança.
   const billed = list.filter(x => !isForaCobranca(x));
@@ -5568,25 +5646,31 @@ function computeSummary(list, fileName) {
   const totalAceite = billed.reduce((s, x) => s + num(x.aceite), 0);
   const excessoBruto = billed.reduce((s, x) => s + num(x.diff), 0);
   let ajusteDevOficial = 0, ajusteDevExtra = 0;
-  let excessoUnilog = 0, excessoAberto = 0;
+  let excessoUnilog = 0, excessoAberto = 0, qzDupNaoEsperado = 0, nPorApurar = 0, difNormal = 0, difOutraLista = 0;
   billed.forEach(x => {
     const moved = num(x.ajusteDevolvido);
     if (moved > 0) {
       if (x.ajusteDevOficial) ajusteDevOficial += moved;
       else ajusteDevExtra += moved;
     }
-    // Delta e OK já saíram do diff (adicionais válidos). Unilog marcado fica por aprovar.
+    // Delta e OK já saíram do diff (assumidos). Abaixo de R$ 3 é normal.
+    // Devolução e reentrega por justificar ficam só nessas listas.
     if (culpaRespOf(x) === 'Unilog') excessoUnilog += num(x.diff);
+    else if (nfDifNormal(x)) difNormal += num(x.diff);
+    else if (nfEmListaDevOuReent(x)) difOutraLista += num(x.diff);
     else excessoAberto += num(x.diff);
+    if (nfSemDecisao(x)) nPorApurar++;
+    qzDupNaoEsperado += num(x.qzDupPago);
   });
   const creditoUnilogDev = FTE_COBRANCA_CREDITO_UNILOG_DEV;
   // O boleto já está nos ajustes. Não há lista de CT-e desse crédito, por isso
-  // sai em bloco da fila marcada Unilog — não do que ainda ninguém assumiu.
-  const creditoNaFila = Math.min(creditoUnilogDev, Math.max(0, excessoUnilog));
-  const porAprovarUnilog = excessoUnilog - creditoNaFila;
+  // sai em bloco da fila Unilog. Duplicados de quinzena foram cobrados e não entram no débito 1×.
+  const partesNaoEsperado = naoEsperadoParts(excessoUnilog, excessoAberto, qzDupNaoEsperado, creditoUnilogDev);
+  const porAprovarUnilog = partesNaoEsperado.unilogPorValidar;
+  const naoAssumido = partesNaoEsperado.naoAssumido;
   const creditoGap = creditoUnilogDev;
   const ajusteDevAcima = 0;
-  const excesso = excessoAberto - (creditoUnilogDev - creditoNaFila);
+  const excesso = partesNaoEsperado.total;
   const dates = list.flatMap(x => x.ctes.map(c => parseCteDateValue(c.dtCte))).filter(Boolean);
   const periodoInicio = dates.length ? new Date(Math.min(...dates)) : null;
   const periodoFim = dates.length ? new Date(Math.max(...dates)) : null;
@@ -5654,12 +5738,15 @@ function computeSummary(list, fileName) {
 
   return {
     fileName, totalNF: billed.length, totalPago, debitoUnilog, totalValorNF, totalEsperado, excesso,
-    excessoBruto, excessoUnilog, excessoAberto, porAprovarUnilog, creditoUnilogDev, creditoGap, ajusteDevOficial, ajusteDevExtra, ajusteDevAcima,
+    excessoBruto, excessoUnilog, excessoAberto, porAprovarUnilog, naoAssumido, nPorApurar, qzDupNaoEsperado,
+    naoEsperado: porAprovarUnilog + qzDupNaoEsperado,
+    difOutraLista,
+    creditoUnilogDev, creditoGap, ajusteDevOficial, ajusteDevExtra, ajusteDevAcima,
     pctPagoSobreNF: totalValorNF ? totalPago / totalValorNF : 0,
     excessoPositivo, deficit, excessoPct: totalEsperado ? excesso / totalEsperado : 0,
     periodoInicio, periodoFim, byStatus, excessoByStatus, pagoByStatus,
     nUnicoCte, nMultiplosCte, nValorMismatch, nSapMatched, nSapMissing,
-    nFreteMin, freteMinExtra, totalAceite,
+    nFreteMin, freteMinExtra, totalAceite: totalAceite + difNormal, difNormal,
     aceiteMin, aceiteTde, aceiteDevDelta, aceiteManual, aceiteDesconto, nDevDelta, nDevDeltaCte, nTde, nValidado,
     nOneAbove, excessoOne, nMultiAbove, excessoMulti,
     nExclCobranca: excluded.length, exclPago, nExclCte,
@@ -5686,8 +5773,8 @@ function reentregaCtesOf(x) {
   if (!x || isForaCobranca(x)) return [];
   const billed = billedCtesOf(x).filter(c => num(c.pago) > 0);
   if (billed.length < 2) return [];
-  const v = x.valorNF ?? x.valorUnilog;
-  return billed.filter(c => cteIsReentrega(c, v));
+  const split = splitCtesReentrega(billed, x.valorNF ?? x.valorUnilog);
+  return split ? split.reent : [];
 }
 
 function nfIsReentrega(x) {
@@ -5707,6 +5794,44 @@ function nfIsDevolucaoLista(x) {
 function culpaRespOf(x) {
   const r = effectiveRespForNf(x.nf, x);
   return r === 'Delta' || r === 'Unilog' ? r : '';
+}
+
+/** Abaixo de R$ 3, para mais ou para menos, conta como normal. */
+const FTE_DIF_NORMAL_REAIS = 3;
+
+/** Cobrado, sem decisão, e a diferença cabe na tolerância de R$ 3. */
+function nfDifNormal(x) {
+  if (!x || isForaCobranca(x)) return false;
+  if (culpaRespOf(x)) return false;
+  if (x.custoOk) return false;
+  return Math.abs(num(x.diff)) < FTE_DIF_NORMAL_REAIS;
+}
+
+/** Já está na lista de devoluções ou de reentregas por justificar. */
+function nfEmListaDevOuReent(x) {
+  if (!x || isForaCobranca(x)) return false;
+  if (culpaRespOf(x) || x.custoOk) return false;
+  return nfIsReentrega(x) || nfIsDevolucaoLista(x);
+}
+
+/** Cobrado e ainda sem responsabilidade: nem Delta, nem Unilog, nem OK manual, e fora do normal. */
+function nfSemDecisao(x) {
+  if (!x || isForaCobranca(x)) return false;
+  if (culpaRespOf(x)) return false;
+  if (x.custoOk) return false;
+  if (nfEmListaDevOuReent(x)) return false;
+  return Math.abs(num(x.diff)) >= FTE_DIF_NORMAL_REAIS;
+}
+
+function responsabilidadePorApurarNFs(list = currentNFs) {
+  return (list || []).filter(nfSemDecisao).sort((a, b) => num(b.diff) - num(a.diff));
+}
+
+function porApurarVisible(list) {
+  const q = typeof cteNfSearchQuery === 'function' ? cteNfSearchQuery() : '';
+  let rows = responsabilidadePorApurarNFs(list || currentNFs);
+  if (q) rows = rows.filter(x => nfMatchesCteSearch(x, q));
+  return rows;
 }
 
 function nfClienteKey(x) {
@@ -6243,11 +6368,15 @@ function exportFullWorkbook() {
     ['% pago sobre NFs', s.pctPagoSobreNF],
     ['Esperado (6%+imp.)', s.totalEsperado],
     ['Adicionais válidos', s.totalAceite || 0],
+    ['Diferença normal (abaixo de R$ 3)', s.difNormal || 0],
     ['Diferença ainda em aberto (bruto)', s.excessoBruto != null ? s.excessoBruto : s.excesso],
-    ['Por aprovar Unilog (marcado)', s.excessoUnilog || 0],
+    ['Unilog por validar (ainda não entrou nos ajustes)', s.porAprovarUnilog || 0],
+    ['Cobrança duplicada nas quinzenas', s.qzDupNaoEsperado || 0],
+    ['Não esperado (Unilog por validar + duplicados)', s.naoEsperado || 0],
+    ['Responsabilidade por apurar', responsabilidadePorApurarNFs().reduce((a, x) => a + num(x.diff), 0)],
+    ['Devoluções e reentregas por justificar (fora de por apurar)', s.difOutraLista || 0],
+    ['Responsabilidade por apurar — residual da reconciliação', s.naoAssumido || 0],
     ['Crédito devoluções Unilog (2Q Nov) — já nos ajustes', s.creditoUnilogDev || 0],
-    ['Por aprovar Unilog (líquido do crédito)', s.porAprovarUnilog || 0],
-    ['Não esperado (ainda sem culpa)', s.excesso],
     ['Ajustes de cobrança — CT-e não validados Unilog (s/ imp. oficial)', s.ajusteCobrancaNet || s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL],
     ['Ajustes de cobrança — CT-e não validados Unilog (c/ imp. oficial)', s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL],
     ['Ajustes de cobrança — desconto anomalias SAP', FTE_COBRANCA_DESC_SAP_TOTAL],
@@ -6537,12 +6666,34 @@ function resumoListTable(kind, rows) {
   }).join('')}</tbody></table></div>`;
 }
 
+function porApurarTable(rows) {
+  if (!rows.length) {
+    return '<p class="anomaly-help">Não há NF cobrada sem decisão.</p>';
+  }
+  return `<div class="tbl-wrap"><table id="fte-porApurarTable"><thead><tr>
+    <th>Nota Fiscal</th><th>Cliente</th><th>Data</th><th class="right">CT-e</th><th class="right">Valor NF</th><th class="right">Valor cobrado</th><th class="right">%</th><th class="right">Dif. a maior</th><th class="no-sort">Culpa</th><th>Nota</th>
+  </tr></thead><tbody>${rows.map(x => {
+    const mark = (typeof getNfResp === 'function' ? getNfResp(x.nf) : null) || {};
+    const valorNF = num(x.valorNF);
+    const pct = valorNF > 0 ? num(x.pago) / valorNF : 0;
+    return `<tr>
+      <td>${fteEscAttr(x.nf)}</td><td>${fteEscAttr(x.cliente || '')}</td><td>${fmtDate(x.dtNF)}</td>
+      <td class="right">${Math.round(num(x.nCte))}</td>
+      <td class="right">${fmtMoney(valorNF)}</td><td class="right">${fmtMoney(x.pago)}</td><td class="right">${fmtPct(pct)}</td><td class="right">${fmtMoney(x.diff)}</td>
+      <td class="no-sort">${nfRespSelectHtml(x.nf, culpaRespOf(x))}</td>
+      <td>${nfRespNotaHtml(x.nf, mark.nota || '')}</td>
+    </tr>`;
+  }).join('')}</tbody></table></div>`;
+}
+
 function renderResumoLists() {
   const host = $('resumoLists');
   if (!host || !currentSummary) return;
   const tde = resumoCulpaVisible('tde');
   const dev = resumoCulpaVisible('dev');
   const reent = resumoCulpaVisible('reent');
+  const apurar = porApurarVisible();
+  const apurarSum = apurar.reduce((s, x) => s + num(x.diff), 0);
   const listTitle = (kind, base) => {
     const on = resumoCulpaFilter && resumoCulpaFilter.kind === kind;
     if (on && resumoCulpaFilter.resp) return `${base} · ${resumoCulpaFilter.resp}`;
@@ -6553,6 +6704,10 @@ function renderResumoLists() {
     : '';
   host.innerHTML = `
     ${chip}
+    <div class="section-title" id="fte-porApurarTitle">Responsabilidade por apurar <span class="muted" style="font-weight:400">${apurar.length} NF · ${fmtMoney(apurarSum)}</span>
+      <button type="button" class="btn bg bs" id="fte-exportPorApurar" style="margin-left:auto">Exportar</button></div>
+    <p class="anomaly-help">NF cobrada e ainda sem decisão: nem Delta, nem Unilog, nem OK. Abaixo de R$ 3 fica como normal. Devolução e reentrega ficam só nessas listas. A % é o valor cobrado sobre o valor da NF. A dif. a maior é o que passou do esperado (6% + impostos), já sem o que é válido. A culpa grava sozinha e a nota sai desta lista.</p>
+    ${porApurarTable(apurar)}
     <div class="section-title" id="fte-tdeGapTitle">Valores por cobrar Unilog <span class="muted" style="font-weight:400">${tde.length} NF · ${fmtMoney(tde.reduce((s, r) => s + num(r.valor), 0))}</span>
       <button type="button" class="btn bg bs" id="fte-exportTdeGap" style="margin-left:auto">Exportar</button></div>
     <p class="anomaly-help">Cliente que tem TDE nas NF mais recentes, mas no início houve NF conforme sem os R$ 165. Esse valor não está no débito.</p>
@@ -6563,7 +6718,7 @@ function renderResumoLists() {
     ${resumoListTable('dev', dev)}
     <div class="section-title">${listTitle('reent', 'Reentregas')} <span class="muted" style="font-weight:400">${reent.length} NF · ${reent.reduce((s, x) => s + reentregaCtesOf(x).length, 0)} CT-e a 3%</span>
       <button type="button" class="btn bg bs" id="fte-exportReentCulpa" style="margin-left:auto">Exportar</button></div>
-    <p class="anomaly-help">Segundo CT-e (ou mais) na mesma NF, cobrado a 3% + impostos — metade dos 6%. A nota grava sozinha. Depois de marcares Delta ou Unilog, a NF sai desta lista: Delta vai para adicionais válidos, Unilog para A enviar Unilog.</p>
+    <p class="anomaly-help">O primeiro CT-e é o frete de 6% e pode levar a TDE uma vez. A reentrega é o outro CT-e, a 3% da NF ou metade do primeiro. A diferença desta lista é essa reentrega, já sem a TDE. A nota grava sozinha. Depois de marcares Delta ou Unilog, a NF sai daqui: Delta vai para adicionais válidos, Unilog para A enviar Unilog.</p>
     ${resumoListTable('reent', reent)}`;
   host.querySelectorAll('.resumo-culpa-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -6582,6 +6737,7 @@ function renderResumoLists() {
   exportKind('#fte-exportTdeGap', 'tde');
   exportKind('#fte-exportDevCulpa', 'dev');
   exportKind('#fte-exportReentCulpa', 'reent');
+  host.querySelector('#fte-exportPorApurar')?.addEventListener('click', () => exportPorApurar());
   bindNfRespInputs(host);
   host.querySelectorAll('table').forEach(t => { if (typeof enableTableSort === 'function') enableTableSort(t); });
 }
@@ -6611,6 +6767,27 @@ function exportResumoCulpa(kind) {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheet), name.slice(0, 31));
   downloadWorkbook(wb, `${name}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   fteToast(`Exportado: ${rows.length}${cteNfSearchQuery() || resumoCulpaFilter ? ' (filtrado)' : ''}`);
+}
+
+function exportPorApurar() {
+  const rows = porApurarVisible();
+  if (!rows.length) { fteToast('Sem linhas para exportar.'); return; }
+  const sheet = rows.map(x => ({
+    'Nota Fiscal': x.nf,
+    Cliente: x.cliente || '',
+    Data: fmtDate(x.dtNF),
+    'CT-e': Math.round(num(x.nCte)),
+    'Valor NF': num(x.valorNF),
+    'Valor cobrado': x.pago,
+    '%': num(x.valorNF) > 0 ? num(x.pago) / num(x.valorNF) : null,
+    'Dif. a maior': x.diff,
+    Culpa: culpaRespOf(x) || 'Por definir',
+    Nota: (getNfResp(x.nf) || {}).nota || ''
+  }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheet), 'Por apurar');
+  downloadWorkbook(wb, `Responsabilidade_por_apurar_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  fteToast(`Exportado: ${rows.length}${cteNfSearchQuery() ? ' (filtrado)' : ''}`);
 }
 
 function renderAll() {
@@ -6655,10 +6832,18 @@ function renderAll() {
       <div class="label">Débito Unilog</div><div class="value">${fmtMoney(debito)}</div>
       <div class="sub">${s.totalNF} NF · cada CT-e uma vez · faturação ${fmtMoney(s.totalValorNF)}</div></div>
     <div class="kpi"><div class="label">Esperado (6%+imp.)</div><div class="value">${fmtMoney(s.totalEsperado)}</div><div class="sub">1 CT-e por NF</div></div>
-    <div class="kpi"><div class="label">Adicionais válidos</div><div class="value">${fmtMoney(s.totalAceite || 0)}</div><div class="sub">mín ${fmtMoney(s.aceiteMin || 0)} · TDE ${fmtMoney(s.aceiteTde || 0)} · Delta ${fmtMoney(s.aceiteDevDelta || 0)} · validado ${fmtMoney(s.aceiteManual || 0)}</div></div>
-    <div class="kpi flag" title="Só o que ainda não tem culpa Delta nem Unilog. O que marcaste Unilog está por aprovar. O crédito do boleto já está nos ajustes.">
-      <div class="label">Não esperado</div><div class="value">${fmtMoney(s.excesso)}</div>
-      <div class="sub">ainda sem culpa Delta nem Unilog</div></div>
+    <div class="kpi"><div class="label">Adicionais válidos</div><div class="value">${fmtMoney(s.totalAceite || 0)}</div><div class="sub">mín ${fmtMoney(s.aceiteMin || 0)} · TDE ${fmtMoney(s.aceiteTde || 0)} · Delta ${fmtMoney(s.aceiteDevDelta || 0)} · validado ${fmtMoney(s.aceiteManual || 0)} · normal ${fmtMoney(s.difNormal || 0)}</div></div>
+    <div class="kpi flag" title="Unilog ainda sem validar, mais o CT-e cobrado nas duas quinzenas. NF sem decisão ficam no cartão ao lado.">
+      <div class="label">Não esperado</div><div class="value">${fmtMoney(s.naoEsperado)}</div>
+      <div class="sub">Unilog por validar ${fmtMoney(s.porAprovarUnilog || 0)} · duplicados ${fmtMoney(s.qzDupNaoEsperado || 0)}</div></div>
+    ${(() => {
+      const apRows = responsabilidadePorApurarNFs();
+      const apSum = apRows.reduce((a, x) => a + num(x.diff), 0);
+      const click = apRows.length > 0;
+      return `<div class="kpi flag${click ? ' qz-kpi-filter' : ''}"${click ? ' data-resumo-scroll="porApurarTitle" role="button" tabindex="0"' : ''} title="NF cobrada e ainda sem Delta, Unilog ou OK.">
+      <div class="label">Responsabilidade por apurar</div><div class="value">${fmtMoney(apSum)}</div>
+      <div class="sub">${apRows.length} NF sem decisão</div></div>`;
+    })()}
     <div class="kpi qz-kpi-filter" data-cte-goto="errosret" role="button" tabindex="0" title="Só descontos que a Unilog já aceitou: 82 CT-e, devoluções do boleto e anomalias SAP.">
       <div class="label">Ajustes de cobrança</div>
       <div class="value">${fmtMoney(-(s.ajusteCobranca || 0))}</div>
@@ -6708,15 +6893,29 @@ function renderAll() {
   });
 
   const reconcileBox = $('reconcileBox');
-  const porAprovar = num(s.porAprovarUnilog);
-  const lado = num(s.totalEsperado) + num(s.totalAceite) + porAprovar + num(s.excesso);
-  const liquido = debito - num(s.ajusteCobranca);
-  const bate = Math.abs(liquido - lado) < 0.05;
+  const dup = num(s.qzDupNaoEsperado);
+  const naoEsp = num(s.naoEsperado);
+  const apRows = responsabilidadePorApurarNFs();
+  const apLista = apRows.reduce((a, x) => a + num(x.diff), 0);
+  const apEq = num(s.naoAssumido);
+  const outra = num(s.difOutraLista);
+  const esquerda = debito + dup - num(s.ajusteCobranca);
+  const direita = num(s.totalEsperado) + num(s.totalAceite) + naoEsp + apEq + outra;
+  const bate = Math.abs(esquerda - direita) < 0.05;
+  const gapCredito = Math.abs(apLista - apEq) > 1;
+  const notaCredito = gapCredito
+    ? ` O cartão soma as NF sem decisão (${fmtMoney(apLista)}). A equação usa ${fmtMoney(apEq)} para fechar, porque o crédito de ${fmtMoney(s.creditoUnilogDev)} já está nos ajustes e essas notas não estão identificadas uma a uma.`
+    : '';
+  const notaOutra = Math.abs(outra) > 0.5
+    ? ` Devoluções e reentregas por justificar (${fmtMoney(outra)}) ficam só nessas listas.`
+    : '';
   if (reconcileBox) reconcileBox.innerHTML = `
     <div class="reconcile">
-      <strong>Reconciliação:</strong> Débito Unilog ${fmtMoney(debito)} − Ajustes ${fmtMoney(s.ajusteCobranca)} = Esperado ${fmtMoney(s.totalEsperado)} + Adicionais válidos ${fmtMoney(s.totalAceite || 0)} + Por aprovar Unilog ${fmtMoney(porAprovar)} + Não esperado ${fmtMoney(s.excesso)}
+      <strong>Reconciliação:</strong> Débito Unilog ${fmtMoney(debito)} + Duplicados ${fmtMoney(dup)} − Ajustes ${fmtMoney(s.ajusteCobranca)} = Esperado ${fmtMoney(s.totalEsperado)} + Adicionais válidos ${fmtMoney(s.totalAceite || 0)} + Não esperado ${fmtMoney(naoEsp)} + Responsabilidade por apurar ${fmtMoney(apEq)}${Math.abs(outra) > 0.5 ? ` + Devoluções/reentregas ${fmtMoney(outra)}` : ''}
       <div class="eq">
         <span class="chip ok"><strong>${fmtMoney(debito)}</strong> débito</span>
+        <span>+</span>
+        <span class="chip">${fmtMoney(dup)} duplicados</span>
         <span>−</span>
         <span class="chip">${fmtMoney(s.ajusteCobranca)} ajustes</span>
         <span>=</span>
@@ -6724,12 +6923,13 @@ function renderAll() {
         <span>+</span>
         <span class="chip">${fmtMoney(s.totalAceite || 0)} válidos</span>
         <span>+</span>
-        <span class="chip">${fmtMoney(porAprovar)} por aprovar</span>
+        <span class="chip pos">${fmtMoney(naoEsp)} não esperado</span>
         <span>+</span>
-        <span class="chip pos">${fmtMoney(s.excesso)} não esperado</span>
+        <span class="chip">${fmtMoney(apEq)} por apurar</span>
+        ${Math.abs(outra) > 0.5 ? `<span>+</span><span class="chip">${fmtMoney(outra)} dev./reentrega</span>` : ''}
         <span style="color:var(--gray);font-size:12px;">(${bate ? '✓ bate certo' : 'verificar arredondamentos'})</span>
       </div>
-      <div style="margin-top:8px;font-size:11px;color:var(--muted);">Não esperado é só o que ainda não tem culpa Delta nem Unilog. O que marcaste Unilog fica por aprovar (${fmtMoney(s.excessoUnilog || 0)}). O crédito de ${fmtMoney(s.creditoUnilogDev)} já está nos ajustes e sai dessa fila, porque as notas desse boleto não estão identificadas uma a uma.</div>
+      <div style="margin-top:8px;font-size:11px;color:var(--muted);">Não esperado é o que a Unilog ainda não validou (${fmtMoney(s.porAprovarUnilog || 0)}) mais a cobrança duplicada nas quinzenas (${fmtMoney(dup)}). Responsabilidade por apurar é o que ainda não tem decisão e não está nas outras listas.${notaOutra}${notaCredito}</div>
     </div>`;
   renderResumoLists();
 
@@ -12212,6 +12412,16 @@ window.FretesDebug = {
       && unilogClaimNFs([recReU]).length === 1;
     const reDOk = nfIsReentrega(recReD) && recReD.custoOk === 1 && recReD.diff <= 0.5
       && recReD.aceiteDevDelta > 0.5 && !unilogClaimNFs([recReD]).length;
+    const recMeia = buildNfRecord({
+      nf: '99740', valorNF: 12127.50, temDevolucao: false,
+      ctes: [
+        { numCte: '95802', pago: 1005.80 },
+        { numCte: '97836', pago: 502.90 }
+      ]
+    });
+    const meiaOk = nfIsReentrega(recMeia) && !nfIsOverchargeSuspect(recMeia) && !nfSemDecisao(recMeia)
+      && recMeia.aceiteTde > 180 && recMeia.aceiteTde < 190
+      && Math.abs(recMeia.diff - 502.90) < 1;
     delete nfRespByCo[co][kReU];
     delete nfRespByCo[co][kReD];
 
@@ -12291,10 +12501,10 @@ window.FretesDebug = {
     delete nfRespByCo[co][kDel];
     delete nfRespByCo[co][kPor];
 
-    if (!mixOk || !allValOk || !allRejOk || !pendOk || !ocPendOk || !reUOk || !reDOk || !uniOk || !delOk || !porOk || !ocDevFree || !ok815 || !staleOk) {
+    if (!mixOk || !allValOk || !allRejOk || !pendOk || !ocPendOk || !reUOk || !reDOk || !meiaOk || !uniOk || !delOk || !porOk || !ocDevFree || !ok815 || !staleOk) {
       console.warn('[Fretes] CT-e validação / devolução overcharge checks failed', {
-        mixOk, allValOk, allRejOk, pendOk, ocPendOk, reUOk, reDOk, uniOk, delOk, porOk, ocDevFree, ok815, staleOk,
-        recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor, rec815, ocSample
+        mixOk, allValOk, allRejOk, pendOk, ocPendOk, reUOk, reDOk, meiaOk, uniOk, delOk, porOk, ocDevFree, ok815, staleOk,
+        recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor, rec815, ocSample, recMeia
       });
     } else console.debug('[Fretes] CT-e validação / devolução overcharge OK');
   } catch (err) {

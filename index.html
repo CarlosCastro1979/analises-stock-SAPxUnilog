@@ -580,7 +580,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.158 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.164 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2093,7 +2093,13 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.158 — Não esperado só sem culpa:</strong> o cartão deixa de incluir o que já marcaste como Unilog e deixa de descontar outra vez o crédito de R$ 4.804,84. Esse crédito continua só nos ajustes. O que está marcado Unilog fica na fila por aprovar.
+        <strong>Atualização v1.8.164 — Reentrega com TDE uma vez:</strong> se o primeiro CT-e é o frete de 6% mais uma TDE, e o outro é 3% da NF ou metade do primeiro, a nota vai para <strong>Reentregas</strong>. A TDE sai da diferença. O que fica para analisar é a reentrega.
+        <br><strong>Atualização v1.8.163 — CT-e em por apurar:</strong> a lista mostra quantos CT-e tem cada NF.
+        <br><strong>Atualização v1.8.162 — Sem duplicar listas:</strong> devolução e reentrega por justificar saem de <strong>Responsabilidade por apurar</strong>. O valor fica só na lista delas.
+        <br><strong>Atualização v1.8.161 — Por apurar com valor da NF:</strong> a lista mostra o valor da NF, o valor cobrado, a % sobre a NF e a diferença cobrada a maior face ao 6% + impostos.
+        <br><strong>Atualização v1.8.160 — Diferença normal até R$ 3:</strong> para mais ou para menos, abaixo de R$ 3 deixa de estar em <strong>Responsabilidade por apurar</strong> e entra nos adicionais válidos como normal.
+        <br><strong>Atualização v1.8.159 — Responsabilidade por apurar:</strong> «Não esperado» fica só o que a Unilog ainda não validou mais a cobrança duplicada nas quinzenas. As NF cobradas e ainda sem decisão (nem Delta, nem Unilog, nem OK) passam para o cartão <strong>Responsabilidade por apurar</strong>. Se houver alguma, o cartão abre a lista no resumo e a culpa grava sozinha. A reconciliação fecha: débito + duplicados − ajustes = esperado + adicionais válidos + não esperado + responsabilidade por apurar.
+        <br><strong>Atualização v1.8.158 — Não esperado só sem culpa:</strong> o cartão deixa de incluir o que já marcaste como Unilog e deixa de descontar outra vez o crédito de R$ 4.804,84. Esse crédito continua só nos ajustes. O que está marcado Unilog fica na fila por aprovar.
         <br><strong>Atualização v1.8.157 — Resumo no Excel da Unilog:</strong> a primeira aba soma o que está por validar. Positivo é o que a Unilog cobrou a mais (CT-e em 2 quinzenas, devoluções e reentregas). Negativo é o TDE que ainda não cobrou. O saldo é positivo menos negativo.
         <br><strong>Atualização v1.8.156 — Devolução com um só CT-e:</strong> se o retorno é o único CT-e e fecha nos 6%, o Excel deixa de pôr zero e leva o valor desse frete como reembolso.
         <br><strong>Atualização v1.8.155 — Excel Unilog com o que faltou cobrar:</strong> a aba <strong>Por cobrar Unilog</strong> junta o TDE que a Unilog não cobrou nas NF antigas de clientes que passaram a ter TDE.
@@ -10901,7 +10907,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.158', function () {
+  load('fretes.js', 'v=1.8.164', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.44', function () {
       load('total-brasil.js', 'v=1.0.2');
