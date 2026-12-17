@@ -1,5 +1,5 @@
-// fretes.js v1.8.165 — Excel com milhares, 2 casas, % e bordas
-const FRETES_JS_VERSION = '1.8.165';
+// fretes.js v1.8.166 — transferências internas Delta (camião) ficam fora em qualquer quinzena
+const FRETES_JS_VERSION = '1.8.166';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4473,7 +4473,7 @@ const CTE_FRETE_MIN_UF = {
  * — Devoluções Unilog: crédito R$ 4.804,84 (boleto 2ªQ Nov). Entra no total de
  *   «Ajustes de cobrança» (eles devolvem o dinheiro) e sai do «Não esperado».
  */
-const FTE_COBRANCA_EXCL_TRANSF = new Set(['4555', '4557', '4558', '4559', '4560']); // nunca pagas; fora do ajuste
+const FTE_COBRANCA_EXCL_TRANSF = new Set(['4555', '4557', '4558', '4559', '4560']); // outubro; a regra abaixo apanha as seguintes
 const FTE_COBRANCA_DESC_SAP = new Set(['112022', '505053', '1164590']); // Σ pago = R$ 217,46
 const FTE_COBRANCA_DESC_SAP_TOTAL = 217.46;
 const FTE_COBRANCA_CREDITO_UNILOG_DEV = 4804.84;
@@ -4570,9 +4570,76 @@ function ctePagoRetiradoOficial(numCte) {
   return net > 0 ? net * CTE_TAX_GROSSUP : 0;
 }
 
+function isDeltaFoodsDest(name) {
+  return /DELTA\s+FOODS/i.test(String(name || ''));
+}
+
+/** Camião de transferência interna: a Delta é o destinatário, é saída, e a carga é de camião. */
+function nfLooksLikeTruckTransfer(r) {
+  if (!r || !isDeltaFoodsDest(r.destinatario || r.cliente)) return false;
+  const k = normNFKey(r.nf);
+  if (k && FTE_COBRANCA_DESC_SAP.has(k)) return false;
+  const ctes = Array.isArray(r.ctes) ? r.ctes : [];
+  const saida = !ctes.length || ctes.some(c => /sa[ií]da/i.test(String(c.tipoOp || 'SAIDA')));
+  if (!saida) return false;
+  const peso = ctes.reduce((s, c) => s + num(c.peso), 0) || num(r.peso);
+  return peso >= 200 && num(r.valorNF) >= 10000 && num(r.pago) >= 500;
+}
+
+/**
+ * Notas da mesma viagem (mesmo CT-e) que o camião, mesmo quando o peso ficou numa NF pequena.
+ * A lista fixa de outubro entra sempre. Vale para qualquer quinzena nova com o mesmo padrão.
+ */
+function buildTransfInternaKeys(rows) {
+  const list = rows || [];
+  const truckCtes = new Set();
+  list.forEach(r => {
+    const k = normNFKey(r?.nf) || String(r?.nfKey || '').replace(/^0+(?=\d)/, '');
+    const known = k && FTE_COBRANCA_EXCL_TRANSF.has(k);
+    if (!known && !nfLooksLikeTruckTransfer(r)) return;
+    (r.ctes || []).forEach(c => {
+      const ck = normCteExclKey(c.numCte);
+      if (ck) truckCtes.add(ck);
+    });
+  });
+  const keys = new Set(FTE_COBRANCA_EXCL_TRANSF);
+  list.forEach(r => {
+    const k = normNFKey(r?.nf) || String(r?.nfKey || '').replace(/^0+(?=\d)/, '');
+    if (!k) return;
+    if (FTE_COBRANCA_EXCL_TRANSF.has(k) || nfLooksLikeTruckTransfer(r)) keys.add(k);
+    else if (isDeltaFoodsDest(r.destinatario || r.cliente) && (r.ctes || []).some(c => truckCtes.has(normCteExclKey(c.numCte)))) keys.add(k);
+  });
+  return keys;
+}
+
+let _transfCacheKey = '';
+let _transfCacheSet = null;
+function quinzenalTransfKeys() {
+  const rows = quinzenalPack?.b2bRows;
+  if (!rows?.length) return null;
+  const key = String(quinzenalPack.updatedAt || '') + '|' + rows.length;
+  if (_transfCacheSet && _transfCacheKey === key) return _transfCacheSet;
+  _transfCacheKey = key;
+  _transfCacheSet = buildTransfInternaKeys(rows);
+  return _transfCacheSet;
+}
+
+function isNfTransferencia(x) {
+  if (!x) return false;
+  if (x.transfInterna || nfLooksLikeTruckTransfer(x)) return true;
+  const k = normNFKey(x.nf) || String(x.nfKey || '').replace(/^0+(?=\d)/, '');
+  if (k && FTE_COBRANCA_EXCL_TRANSF.has(k)) return true;
+  const keys = quinzenalTransfKeys();
+  return !!(k && keys && keys.has(k));
+}
+
 function qzRowIsTransf(r) {
+  if (r?.transfInterna) return true;
   const k = normNFKey(r?.nf) || String(r?.nfKey || '').replace(/^0+(?=\d)/, '');
-  return FTE_COBRANCA_EXCL_TRANSF.has(k);
+  if (k && FTE_COBRANCA_EXCL_TRANSF.has(k)) return true;
+  const keys = quinzenalTransfKeys();
+  if (k && keys && keys.has(k)) return true;
+  return nfLooksLikeTruckTransfer(r);
 }
 
 /** Pago de uma linha QZ B2B ainda na cobrança (CT-e inválidos Unilog e transf. 4555… nunca pagas saem). */
@@ -5159,7 +5226,9 @@ function buildNfRecord(g) {
   }
 
   return settleAceite({
-    nf: g.nf, cliente: g.cliente || '', transportador: g.transportador, modalidade: g.modalidade,
+    nf: g.nf, cliente: g.cliente || '', destinatario: g.destinatario || '',
+    transfInterna: !!g.transfInterna,
+    transportador: g.transportador, modalidade: g.modalidade,
     valorNF: g.valorNF, valorUnilog: g.valorNF, valorSAP: null, valorDiff: null,
     sapFound: false, sapMissing: false, sapAnomalyType: '', sapAnomalyReason: '',
     sapValorMismatch: false,
@@ -5314,7 +5383,7 @@ function applyCteValidacaoStatus(rec) {
 function applyCobrancaAjustes(rec) {
   if (!rec) return rec;
   const k = normNFKey(rec.nf);
-  const isTransf = FTE_COBRANCA_EXCL_TRANSF.has(k);
+  const isTransf = isNfTransferencia(rec);
   rec.cobrancaExcluir = isTransf || !!rec.cobrancaExcluirCte;
   rec.cobrancaDescontoSap = FTE_COBRANCA_DESC_SAP.has(k);
   if (rec.cobrancaExcluir) {
@@ -5365,7 +5434,8 @@ function applyCobrancaAjustes(rec) {
 function rebuildNfAfterCteEdit(nf) {
   if (!nf) return nf;
   const rebuilt = buildNfRecord({
-    nf: nf.nf, cliente: nf.cliente, transportador: nf.transportador, modalidade: nf.modalidade,
+    nf: nf.nf, cliente: nf.cliente, destinatario: nf.destinatario, transfInterna: nf.transfInterna,
+    transportador: nf.transportador, modalidade: nf.modalidade,
     valorNF: nf.valorNF, ctes: nf.ctes, temDevolucao: nf.temDevolucao, dtNF: nf.dtNF,
     dtNFQz: nf.dtNFQz, qtdCteFromSource: nf.qtdCteFromSource,
     mesKey: nf.mesKey, qzMesKey: nf.qzMesKey, uf: nf.uf
@@ -5470,7 +5540,8 @@ function processRows(rows, fileName, sheetName, headers, opts = {}) {
     const nfKey = normNFKey(nf);
     if (!byNF[nfKey]) byNF[nfKey] = {
       nf: String(nf).trim(), valorNF: num(r.valorNF), transportador: r.transportador || '-',
-      modalidade: r.modalidade || '-', ctes: [], temDevolucao: false,
+      modalidade: r.modalidade || '-', destinatario: r.destinatario || '', transfInterna: !!r.transfInterna,
+      ctes: [], temDevolucao: false,
       dtNF: r.dtNF || r.dtNFQz || null,
       dtNFQz: r.dtNFQz || r.dtNF || null,
       cliente: '', qtdCteFromSource: 0,
@@ -5483,6 +5554,8 @@ function processRows(rows, fileName, sheetName, headers, opts = {}) {
     if (qtdRow > g.qtdCteFromSource) g.qtdCteFromSource = qtdRow;
     if (num(r.valorNF) > g.valorNF) g.valorNF = num(r.valorNF);
     if (r.transportador && g.transportador === '-') g.transportador = r.transportador;
+    if (r.destinatario && !g.destinatario) g.destinatario = r.destinatario;
+    if (r.transfInterna) g.transfInterna = true;
     if (r.modalidade && g.modalidade === '-') g.modalidade = r.modalidade;
     const rowDtNF = r.dtNFQz || r.dtNF;
     if (rowDtNF) {
@@ -5546,7 +5619,8 @@ async function processRowsAsync(rows, fileName, sheetName, headers, opts = {}) {
       const nfKey = normNFKey(nf);
       if (!byNF[nfKey]) byNF[nfKey] = {
         nf: String(nf).trim(), valorNF: num(r.valorNF), transportador: r.transportador || '-',
-        modalidade: r.modalidade || '-', ctes: [], temDevolucao: false,
+        modalidade: r.modalidade || '-', destinatario: r.destinatario || '', transfInterna: !!r.transfInterna,
+        ctes: [], temDevolucao: false,
         dtNF: r.dtNF || r.dtNFQz || null,
         dtNFQz: r.dtNFQz || r.dtNF || null,
         cliente: '', qtdCteFromSource: 0,
@@ -5559,6 +5633,8 @@ async function processRowsAsync(rows, fileName, sheetName, headers, opts = {}) {
       if (qtdRow > g.qtdCteFromSource) g.qtdCteFromSource = qtdRow;
       if (num(r.valorNF) > g.valorNF) g.valorNF = num(r.valorNF);
       if (r.transportador && g.transportador === '-') g.transportador = r.transportador;
+      if (r.destinatario && !g.destinatario) g.destinatario = r.destinatario;
+      if (r.transfInterna) g.transfInterna = true;
       if (r.modalidade && g.modalidade === '-') g.modalidade = r.modalidade;
       const rowDtNF = r.dtNFQz || r.dtNF;
       if (rowDtNF) {
@@ -5723,7 +5799,7 @@ function computeSummary(list, fileName) {
   // Transferências (NF 4555…) — informativo, nunca pagas. Ajuste = só CT-e Unilog oficiais.
   let exclPagoTransf = 0;
   excluded.forEach(x => {
-    if (FTE_COBRANCA_EXCL_TRANSF.has(normNFKey(x.nf))) exclPagoTransf += num(x.pago);
+    if (isNfTransferencia(x)) exclPagoTransf += num(x.pago);
   });
   const nExclCte = FTE_COBRANCA_EXCL_CTE.size;
   const exclPagoCteNet = FTE_UNILOG_INVALID_NET_TOTAL;
@@ -8588,7 +8664,7 @@ function errosRetiradosRows(list = currentNFs) {
   const cteMeta = {};
   (list || []).forEach(x => {
     enrichNF(x);
-    const isTransf = FTE_COBRANCA_EXCL_TRANSF.has(normNFKey(x.nf));
+    const isTransf = isNfTransferencia(x);
     (x.ctes || []).forEach(c => {
       if (isTransf) return;
       if (!(c.cobrancaExcluir || isCteInvalidUnilog(c.numCte))) return;
@@ -10348,6 +10424,7 @@ function qzCteForaQz(dtCte, quinzenaKey) {
 function expandQzB2bToCteLines(b2bRows) {
   const lines = [];
   const seen = new Map();
+  const transfKeys = buildTransfInternaKeys(b2bRows);
   const ordered = (b2bRows || []).slice().sort((a, b) =>
     String(a.quinzenaKey || a.mesKey || '').localeCompare(String(b.quinzenaKey || b.mesKey || '')));
   ordered.forEach(nf => {
@@ -10373,6 +10450,8 @@ function expandQzB2bToCteLines(b2bRows) {
           valorNF: nf.valorNF,
           transportador: nf.transportador || '-',
           modalidade: nf.modalidade || '-',
+          destinatario: nf.destinatario || '',
+          transfInterna: transfKeys.has(nfKey),
           dtNF: persistDateValue(nf.dtNF) || nf.dtNF || null,
           dtNFQz: persistDateValue(nf.dtNFQz || nf.dtNF) || nf.dtNFQz || nf.dtNF || null,
           numCte: c.numCte,
@@ -10401,6 +10480,8 @@ function expandQzB2bToCteLines(b2bRows) {
       valorNF: nf.valorNF,
       transportador: nf.transportador || '-',
       modalidade: nf.modalidade || '-',
+      destinatario: nf.destinatario || '',
+      transfInterna: transfKeys.has(normNFKey(nf.nf)),
       dtNF: persistDateValue(nf.dtNF) || nf.dtNF || null,
       dtNFQz: persistDateValue(nf.dtNFQz || nf.dtNF) || nf.dtNFQz || nf.dtNF || null,
       numCte: null,
@@ -12432,7 +12513,19 @@ window.FretesDebug = {
       && sum.nExclCte === 82
       && !unilogClaimNFs([recAllInv]).length
       && recTransf.cobrancaExcluir && !nfIsOverchargeSuspect(recTransf);
-    if (!okMatch || !netOk || !dropped || !kept || !allOut || !stayed || !taxOk || !taxAlreadyOk || !qzSkip || !mergeOk || !kpiSplit || !unequalOk) {
+    const truckKeys = buildTransfInternaKeys([
+      { nf: '4561', destinatario: 'DELTA FOODS BRASIL', valorNF: 183336, pago: 15914, ctes: [{ numCte: '40443', tipoOp: 'SAIDA', peso: 4589, pago: 15914 }] },
+      { nf: '4570', destinatario: 'DELTA FOODS BRASIL', valorNF: 61500, pago: 13737, ctes: [{ numCte: '40582', tipoOp: 'SAIDA', peso: 1728, pago: 13737 }] },
+      { nf: '4571', destinatario: 'DELTA FOODS BRASIL', valorNF: 2843, pago: 635, ctes: [{ numCte: '40582', tipoOp: 'SAIDA', peso: 80, pago: 635 }] },
+      { nf: '97262', destinatario: 'DELTA FOODS BRASIL', valorNF: 141, pago: 33, ctes: [{ numCte: '1696901', tipoOp: 'SAIDA', peso: 11, pago: 33 }] }
+    ]);
+    const recNov = buildNfRecord({
+      nf: '4561', valorNF: 183336, destinatario: 'DELTA FOODS BRASIL', transfInterna: true, temDevolucao: false,
+      ctes: [{ numCte: '40443', tipoOp: 'SAIDA', peso: 4589, pago: 15914 }]
+    });
+    const truckOk = truckKeys.has('4561') && truckKeys.has('4570') && truckKeys.has('4571') && !truckKeys.has('97262')
+      && recNov.cobrancaExcluir && !nfSemDecisao(recNov);
+    if (!okMatch || !netOk || !dropped || !kept || !allOut || !stayed || !taxOk || !taxAlreadyOk || !qzSkip || !mergeOk || !kpiSplit || !unequalOk || !truckOk) {
       console.warn('[Fretes] invalid CT-e excl checks failed', { okMatch, netOk, uniqueRowsOk, twoNfOk, netSum, dropped, kept, allOut, stayed, taxOk, taxAlreadyOk, qzSkip, mergeOk, kpiSplit, unequalOk, recDrop, recKeep, recAllInv, recStay, recUnequal, recTransf, mergeInto, sum });
     } else console.debug('[Fretes] invalid CT-e excl OK');
   } catch (err) {

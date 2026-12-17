@@ -583,7 +583,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.165 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.166 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2096,7 +2096,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.165 — Excel formatado:</strong> os ficheiros dos fretes, incluindo o da Unilog, saem com milhares, duas casas decimais, percentagem com % , cabeçalho, cores no resumo e bordas.
+        <strong>Atualização v1.8.166 — Transferências internas:</strong> os camiões em que o destinatário é a própria Delta (as notas 4555–4560 e as seguintes, como 4561–4573) ficam fora da cobrança em qualquer carregamento novo. Não voltam à lista de problemas.
+        <br><strong>Atualização v1.8.165 — Excel formatado:</strong> os ficheiros dos fretes, incluindo o da Unilog, saem com milhares, duas casas decimais, percentagem com % , cabeçalho, cores no resumo e bordas.
         <br><strong>Atualização v1.8.164 — Reentrega com TDE uma vez:</strong> se o primeiro CT-e é o frete de 6% mais uma TDE, e o outro é 3% da NF ou metade do primeiro, a nota vai para <strong>Reentregas</strong>. A TDE sai da diferença. O que fica para analisar é a reentrega.
         <br><strong>Atualização v1.8.163 — CT-e em por apurar:</strong> a lista mostra quantos CT-e tem cada NF.
         <br><strong>Atualização v1.8.162 — Sem duplicar listas:</strong> devolução e reentrega por justificar saem de <strong>Responsabilidade por apurar</strong>. O valor fica só na lista delas.
@@ -10911,7 +10912,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.165', function () {
+  load('fretes.js', 'v=1.8.166', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.44', function () {
       load('total-brasil.js', 'v=1.0.2');
