@@ -1,5 +1,5 @@
-// fretes.js v1.8.152 — reentrega: nota gravada, Delta em válidos, Unilog a enviar
-const FRETES_JS_VERSION = '1.8.152';
+// fretes.js v1.8.153 — devoluções e reentregas por justificar só enquanto a culpa está em aberto
+const FRETES_JS_VERSION = '1.8.153';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -5769,8 +5769,9 @@ function resumoCulpaVisible(kind) {
   const q = typeof cteNfSearchQuery === 'function' ? cteNfSearchQuery() : '';
   let rows = resumoCulpaSource(kind);
   if (q) rows = rows.filter(r => nfMatchesCteSearch(r.x || r, q));
-  if (resumoCulpaFilter && resumoCulpaFilter.kind === kind && resumoCulpaFilter.resp != null && kind !== 'tde') {
-    rows = rows.filter(x => culpaRespOf(x) === resumoCulpaFilter.resp);
+  if (kind !== 'tde') {
+    const resp = (resumoCulpaFilter && resumoCulpaFilter.kind === kind) ? (resumoCulpaFilter.resp || '') : '';
+    rows = rows.filter(x => culpaRespOf(x) === resp);
   }
   return rows;
 }
@@ -6501,8 +6502,8 @@ function culpaCountHtml(kind) {
 function resumoListTable(kind, rows) {
   if (!rows.length) {
     const vazio = kind === 'reent'
-      ? 'Nenhuma NF com um segundo CT-e a 3% (metade dos 6%).'
-      : (kind === 'tde' ? 'Nenhuma NF antiga sem TDE em cliente que passou a ter TDE.' : 'Nenhuma devolução.');
+      ? 'Nenhuma reentrega por justificar.'
+      : (kind === 'tde' ? 'Nenhuma NF antiga sem TDE em cliente que passou a ter TDE.' : 'Nenhuma devolução por justificar.');
     return `<p class="empty">${vazio}</p>`;
   }
   if (kind === 'tde') {
@@ -6533,6 +6534,11 @@ function renderResumoLists() {
   const tde = resumoCulpaVisible('tde');
   const dev = resumoCulpaVisible('dev');
   const reent = resumoCulpaVisible('reent');
+  const listTitle = (kind, base) => {
+    const on = resumoCulpaFilter && resumoCulpaFilter.kind === kind;
+    if (on && resumoCulpaFilter.resp) return `${base} · ${resumoCulpaFilter.resp}`;
+    return `${base} por justificar`;
+  };
   const chip = resumoCulpaFilter
     ? `<div class="banner" style="margin:8px 0">Filtro: ${resumoCulpaFilter.kind === 'reent' ? 'Reentregas' : 'Devoluções'} · ${resumoCulpaFilter.resp || 'Por definir'} <button type="button" class="btn bg bs" id="fte-resumoCulpaClear">Limpar filtro</button></div>`
     : '';
@@ -6542,13 +6548,13 @@ function renderResumoLists() {
       <button type="button" class="btn bg bs" id="fte-exportTdeGap" style="margin-left:auto">Exportar</button></div>
     <p class="anomaly-help">Cliente que tem TDE nas NF mais recentes, mas no início houve NF conforme sem os R$ 165. Esse valor não está no débito.</p>
     ${resumoListTable('tde', tde)}
-    <div class="section-title">Devoluções <span class="muted" style="font-weight:400">${dev.length} NF</span>
+    <div class="section-title">${listTitle('dev', 'Devoluções')} <span class="muted" style="font-weight:400">${dev.length} NF</span>
       <button type="button" class="btn bg bs" id="fte-exportDevCulpa" style="margin-left:auto">Exportar</button></div>
-    <p class="anomaly-help">Delta, depois do OK, entra em adicionais válidos. Unilog fica no não esperado até dizeres que o desconto foi aceite.</p>
+    <p class="anomaly-help">Só fica aqui o que ainda está por justificar. Delta sai para adicionais válidos. Unilog sai para A enviar Unilog e continua no não esperado, até dizeres que o desconto foi aceite.</p>
     ${resumoListTable('dev', dev)}
-    <div class="section-title">Reentregas <span class="muted" style="font-weight:400">${reent.length} NF · ${reent.reduce((s, x) => s + reentregaCtesOf(x).length, 0)} CT-e a 3%</span>
+    <div class="section-title">${listTitle('reent', 'Reentregas')} <span class="muted" style="font-weight:400">${reent.length} NF · ${reent.reduce((s, x) => s + reentregaCtesOf(x).length, 0)} CT-e a 3%</span>
       <button type="button" class="btn bg bs" id="fte-exportReentCulpa" style="margin-left:auto">Exportar</button></div>
-    <p class="anomaly-help">Segundo CT-e (ou mais) na mesma NF, cobrado a 3% + impostos — metade dos 6%. A nota grava sozinha. Delta entra em adicionais válidos. Unilog fica em A enviar Unilog e no não esperado, até dizeres que aceitaram o desconto.</p>
+    <p class="anomaly-help">Segundo CT-e (ou mais) na mesma NF, cobrado a 3% + impostos — metade dos 6%. A nota grava sozinha. Depois de marcares Delta ou Unilog, a NF sai desta lista: Delta vai para adicionais válidos, Unilog para A enviar Unilog.</p>
     ${resumoListTable('reent', reent)}`;
   host.querySelectorAll('.resumo-culpa-btn').forEach(btn => {
     btn.addEventListener('click', () => {

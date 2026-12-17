@@ -580,7 +580,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.152 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.153 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2093,7 +2093,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.152 — Reentrega igual à devolução:</strong> a nota da reentrega grava sozinha. <strong>Delta</strong> passa o valor a adicionais válidos. <strong>Unilog</strong> fica em A enviar Unilog e no não esperado, até dizeres que o desconto foi aceite.
+        <strong>Atualização v1.8.153 — Listas só com o por justificar:</strong> devoluções e reentregas já com culpa <strong>Delta</strong> ou <strong>Unilog</strong> saem da lista. Delta fica nos adicionais válidos. Unilog fica em A enviar Unilog. Os números do cartão continuam a abrir cada grupo.
+        <br><strong>Atualização v1.8.152 — Reentrega igual à devolução:</strong> a nota da reentrega grava sozinha. <strong>Delta</strong> passa o valor a adicionais válidos. <strong>Unilog</strong> fica em A enviar Unilog e no não esperado, até dizeres que o desconto foi aceite.
         <br><strong>Atualização v1.8.151 — Reentrega = segundo CT-e a 3%:</strong> a lista de reentregas deixa a coluna Tipo Operação. Entra a NF com um segundo CT-e (ou mais) cobrado a 3% + impostos, metade dos 6% iniciais. A culpa segue a mesma regra da devolução.
         <br><strong>Atualização v1.8.150 — Resumo = débito Unilog:</strong> Débito − ajustes aprovados = esperado (1 CT-e a 6%+impostos) + adicionais válidos (TDE, frete mínimo, culpa Delta) + não esperado. Culpa Unilog fica no não esperado até uma lista de CT-e aceite. Lista nova <strong>Valores por cobrar Unilog</strong> (TDE em falta no início) e listas separadas de devoluções e reentregas. Saíram do resumo os cartões repetidos, as quinzenas e o SAP.
         <br><strong>Atualização v1.8.149 — Anomalias SAP já decididas saem da lista:</strong> as NF <strong>112022</strong>, <strong>505053</strong> e <strong>1164590</strong> já têm desconto Unilog (R$ 217,46) nos ajustes de cobrança. Deixam de aparecer em «Anomalias SAP», que fica só com o que ainda está em aberto.
@@ -10894,7 +10895,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.152', function () {
+  load('fretes.js', 'v=1.8.153', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.44', function () {
       load('total-brasil.js', 'v=1.0.2');
