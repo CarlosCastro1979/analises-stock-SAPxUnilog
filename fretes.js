@@ -1,5 +1,5 @@
-// fretes.js v1.8.164 — reentrega: TDE uma vez no primeiro CT-e; o segundo a 3% ou metade vai para a lista
-const FRETES_JS_VERSION = '1.8.164';
+// fretes.js v1.8.165 — Excel com milhares, 2 casas, % e bordas
+const FRETES_JS_VERSION = '1.8.165';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -6343,8 +6343,156 @@ function cteExportRows() {
   return rows;
 }
 
+const FTE_XL_BORDER = { style: 'thin', color: { rgb: 'D0D5DD' } };
+const FTE_XL_BORDERS = { top: FTE_XL_BORDER, bottom: FTE_XL_BORDER, left: FTE_XL_BORDER, right: FTE_XL_BORDER };
+
+function fteXlIsHeaderRow(ws, range, r) {
+  let strings = 0;
+  let numbers = 0;
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const cell = ws[XLSX.utils.encode_cell({ r, c })];
+    if (!cell || cell.v == null || cell.v === '') continue;
+    if (typeof cell.v === 'number') numbers++;
+    else strings++;
+  }
+  if (strings < 2 || numbers > 0) return false;
+  const texts = [];
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const cell = ws[XLSX.utils.encode_cell({ r, c })];
+    if (cell && cell.v != null && cell.v !== '' && typeof cell.v !== 'number') texts.push(String(cell.v));
+  }
+  if (texts.length === 2 && (/\.(xlsx|xls|csv|pdf)\b/i.test(texts[1]) || /\d/.test(texts[1]))) return false;
+  const look = Math.min(range.e.r, r + 2);
+  for (let nr = r + 1; nr <= look; nr++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r: nr, c })];
+      if (cell && typeof cell.v === 'number') return true;
+    }
+  }
+  return false;
+}
+
+function fteXlNumFmt(header, value) {
+  const h = String(header || '');
+  if (/%/.test(h)) return '0.00%';
+  if (/nota fiscal|n[ºo°]\s*ct-e|n[ºo°]\s*nf\b/i.test(h)) return '0';
+  if (/quantidade|^qtd\b|^ct-e$|^n[ºo°]\s*nfs?$/i.test(h.trim()) || (/total nfs|qtd/i.test(h) && Number.isInteger(value))) return '#,##0';
+  return '#,##0.00';
+}
+
+function styleExportSheet(ws) {
+  if (!ws || !ws['!ref'] || typeof XLSX === 'undefined' || !XLSX.utils) return;
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  const headerRows = [];
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    if (fteXlIsHeaderRow(ws, range, r)) headerRows.push(r);
+  }
+  const headerRow = headerRows.length ? headerRows[0] : range.s.r;
+  const headersByRow = {};
+  headerRows.forEach(hr => {
+    headersByRow[hr] = [];
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r: hr, c })];
+      headersByRow[hr][c] = cell && cell.v != null ? String(cell.v) : '';
+    }
+  });
+  const headers = headersByRow[headerRow] || [];
+  let lastData = headerRow;
+  let tables = 1;
+  for (let r = headerRow + 1; r <= range.e.r; r++) {
+    if (headerRows.indexOf(r) >= 0) { tables++; continue; }
+    let any = false;
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })];
+      if (cell && cell.v != null && cell.v !== '') any = true;
+    }
+    if (!any) {
+      if (headerRows.some(hr => hr > r)) tables++;
+      break;
+    }
+    lastData = r;
+  }
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    const labelCell = ws[XLSX.utils.encode_cell({ r, c: range.s.c })];
+    const label = labelCell && labelCell.v != null ? String(labelCell.v) : '';
+    const isHeader = headerRows.indexOf(r) >= 0;
+    let colHeaders = headers;
+    for (let i = headerRows.length - 1; i >= 0; i--) {
+      if (headerRows[i] <= r) { colHeaders = headersByRow[headerRows[i]]; break; }
+    }
+    const isSaldo = /^saldo/i.test(label);
+    const isTotal = /^total\b/i.test(label);
+    const isNote = label.length > 70;
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      let cell = ws[addr];
+      const inTable = r >= headerRow && r <= lastData;
+      if ((!cell || cell.v == null || cell.v === '') && inTable && !isNote) {
+        cell = { t: 's', v: '' };
+        ws[addr] = cell;
+      }
+      if (!cell || (cell.v == null || cell.v === '') && !inTable) continue;
+      if (typeof cell.v === 'number' && !isHeader) {
+        let hint = r > headerRow ? (colHeaders[c] || '') : label;
+        if (/%/.test(hint) || (/%/.test(label) && /^valor$/i.test(hint))) hint = '%';
+        cell.t = 'n';
+        cell.z = fteXlNumFmt(hint, cell.v);
+      }
+      let fontColor = '1A1A1A';
+      let fill = (r > headerRow && (r - headerRow) % 2 === 0) ? 'F7F9FB' : 'FFFFFF';
+      let bold = false;
+      if (isHeader) {
+        fontColor = 'FFFFFF';
+        fill = '1F4E79';
+        bold = true;
+      } else if (isSaldo) {
+        fill = 'FFF4D6';
+        bold = true;
+        fontColor = '7A4E00';
+      } else if (isTotal) {
+        fill = 'E8EEF7';
+        bold = true;
+      } else if (isNote) {
+        fontColor = '667085';
+        fill = 'F8FAFC';
+      }
+      if (!isHeader && typeof cell.v === 'number') {
+        const h = r > headerRow ? (colHeaders[c] || '') : '';
+        if (cell.v < 0 || /^negativ/i.test(h)) fontColor = 'B42318';
+        else if (/^positiv/i.test(h) && cell.v > 0) fontColor = '0B6A3A';
+        else if (isSaldo && c > range.s.c) fontColor = cell.v < 0 ? 'B42318' : '0B6A3A';
+      }
+      cell.s = {
+        font: { name: 'Calibri', sz: isHeader || isSaldo ? 11 : 10, bold, italic: isNote, color: { rgb: fontColor } },
+        fill: { patternType: 'solid', fgColor: { rgb: fill } },
+        border: FTE_XL_BORDERS,
+        alignment: { vertical: 'center', horizontal: typeof cell.v === 'number' ? 'right' : 'left', wrapText: isHeader || isNote },
+        numFmt: typeof cell.v === 'number' && !isHeader ? cell.z : undefined
+      };
+    }
+  }
+  if (!ws['!cols']) {
+    ws['!cols'] = [];
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      ws['!cols'][c] = { wch: Math.min(46, Math.max(12, String(headers[c] || '').length + 3)) };
+    }
+  }
+  if (tables === 1 && headers.filter(Boolean).length >= 2 && lastData > headerRow) {
+    ws['!autofilter'] = {
+      ref: XLSX.utils.encode_range({ s: { r: headerRow, c: range.s.c }, e: { r: lastData, c: range.e.c } })
+    };
+    ws['!freeze'] = { xSplit: 0, ySplit: headerRow + 1 };
+  }
+}
+
 function downloadWorkbook(wb, filename) {
-  XLSX.writeFile(wb, filename);
+  try {
+    Object.keys(wb.Sheets || {}).forEach(name => styleExportSheet(wb.Sheets[name]));
+  } catch (err) {
+    console.warn('[fretes] style export', err);
+  }
+  const writer = (window.XLSXStyle && typeof window.XLSXStyle.writeFile === 'function') ? window.XLSXStyle : XLSX;
+  writer.writeFile(wb, filename);
 }
 
 function exportFullWorkbook() {
