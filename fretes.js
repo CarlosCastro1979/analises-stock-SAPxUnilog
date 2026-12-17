@@ -1,5 +1,5 @@
-// fretes.js v1.8.151 — reentrega = segundo CT-e a 3% (metade dos 6%)
-const FRETES_JS_VERSION = '1.8.151';
+// fretes.js v1.8.152 — reentrega: nota gravada, Delta em válidos, Unilog a enviar
+const FRETES_JS_VERSION = '1.8.152';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -6548,7 +6548,7 @@ function renderResumoLists() {
     ${resumoListTable('dev', dev)}
     <div class="section-title">Reentregas <span class="muted" style="font-weight:400">${reent.length} NF · ${reent.reduce((s, x) => s + reentregaCtesOf(x).length, 0)} CT-e a 3%</span>
       <button type="button" class="btn bg bs" id="fte-exportReentCulpa" style="margin-left:auto">Exportar</button></div>
-    <p class="anomaly-help">Segundo CT-e (ou mais) na mesma NF, cobrado a 3% + impostos — metade dos 6%. Delta, depois do OK, entra em adicionais válidos. Unilog fica no não esperado até dizeres que o desconto foi aceite.</p>
+    <p class="anomaly-help">Segundo CT-e (ou mais) na mesma NF, cobrado a 3% + impostos — metade dos 6%. A nota grava sozinha. Delta entra em adicionais válidos. Unilog fica em A enviar Unilog e no não esperado, até dizeres que aceitaram o desconto.</p>
     ${resumoListTable('reent', reent)}`;
   host.querySelectorAll('.resumo-culpa-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -7160,7 +7160,7 @@ function setNfRespStatus(msg, ok) {
   if (ok) nfRespStatusTimer = setTimeout(() => setNfRespStatus('', null), 2500);
 }
 
-function setNfResp(nf, patch) {
+function setNfResp(nf, patch, opts) {
   const co = fteCompany();
   const k = normNFKey(nf);
   if (!k) return;
@@ -7170,7 +7170,9 @@ function setNfResp(nf, patch) {
   (nfRespDirty[co] || (nfRespDirty[co] = new Set())).add(k);
   setNfRespStatus('A guardar…', null);
   clearTimeout(nfRespTimer);
-  nfRespTimer = setTimeout(() => { flushNfResp(); }, NF_RESP_SAVE_DELAY_MS);
+  nfRespTimer = null;
+  if (opts?.flushNow) flushNfResp();
+  else nfRespTimer = setTimeout(() => { flushNfResp(); }, NF_RESP_SAVE_DELAY_MS);
 }
 
 /** Read-merge-write: only locally edited NFs change; empty entries (Por definir + sem nota) are removed. */
@@ -7348,7 +7350,12 @@ function respFromVerdict(verdict) {
   return '';
 }
 
-/** Explicit OK/KO, or CT-e Validado/Rejeitado, or — for devoluções — Delta→OK e Unilog→KO. */
+/** Devolução ou reentrega: a culpa Delta/Unilog decide o OK/KO, como na lista de devoluções. */
+function nfCulpaDrivesVerdict(x) {
+  return !!(x && (x.temDevolucao || nfIsReentrega(x)));
+}
+
+/** Explicit OK/KO, or CT-e Validado/Rejeitado, or — for devolução e reentrega — Delta→OK e Unilog→KO. */
 function effectiveVerdictForNf(nf, temDevolucao, rec) {
   const v = nfVerdictOf(getNfOk(nf));
   if (v) return v;
@@ -7356,16 +7363,16 @@ function effectiveVerdictForNf(nf, temDevolucao, rec) {
   const cteV = verdictFromCteValidacao(x);
   if (cteV) return cteV;
   const resp = effectiveRespForNf(nf, x);
-  if (temDevolucao || resp === 'Delta') return verdictFromResp(resp);
+  if (temDevolucao || nfCulpaDrivesVerdict(x) || resp === 'Delta') return verdictFromResp(resp);
   return '';
 }
 
 let _syncingVerdictResp = false;
 
-/** Espelha responsabilidade da devolução nas caixas OK/KO (e grava). */
+/** Espelha responsabilidade da devolução ou reentrega nas caixas OK/KO (e grava). */
 function syncVerdictFromResp(nf) {
   const x = (typeof currentNFs !== 'undefined' ? currentNFs : []).find(n => String(n.nf) === String(nf));
-  if (!x?.temDevolucao) return false;
+  if (!nfCulpaDrivesVerdict(x)) return false;
   const want = verdictFromResp(getNfResp(nf)?.resp);
   if (nfVerdictOf(getNfOk(nf)) === want) return false;
   _syncingVerdictResp = true;
@@ -7378,7 +7385,13 @@ function syncAllDevRespVerdicts() {
   if (typeof currentNFs === 'undefined' || !currentNFs.length) return;
   let changed = false;
   currentNFs.forEach(x => {
-    if (x.temDevolucao && syncVerdictFromResp(x.nf)) changed = true;
+    if (!nfCulpaDrivesVerdict(x)) return;
+    if (syncVerdictFromResp(x.nf)) changed = true;
+    const nota = String(getNfResp(x.nf)?.nota || '');
+    if (nota && String(getNfOk(x.nf)?.nota || '') !== nota) {
+      setNfOk(x.nf, { nota });
+      changed = true;
+    }
   });
   if (changed) currentNFs.forEach(settleAceite);
 }
@@ -7566,7 +7579,7 @@ function bindNfOkInputs(root) {
       const next = chk.checked ? wanted : '';
       setNfOk(chk.dataset.nf, { verdict: next }, { flushNow: true });
       const x = currentNFs.find(n => String(n.nf) === String(chk.dataset.nf));
-      if (x?.temDevolucao && !_syncingVerdictResp) {
+      if (nfCulpaDrivesVerdict(x) && !_syncingVerdictResp) {
         const wantResp = respFromVerdict(next);
         if ((getNfResp(chk.dataset.nf)?.resp || '') !== wantResp) {
           _syncingVerdictResp = true;
@@ -7803,13 +7816,24 @@ function bindNfRespInputs(root) {
   root.querySelectorAll('.nf-resp-sel').forEach(sel => {
     sel.addEventListener('click', e => e.stopPropagation());
     sel.addEventListener('change', () => {
-      setNfResp(sel.dataset.nf, { resp: sel.value });
+      setNfResp(sel.dataset.nf, { resp: sel.value }, { flushNow: true });
+      const nota = String(getNfResp(sel.dataset.nf)?.nota || '');
+      if (nota && String(getNfOk(sel.dataset.nf)?.nota || '') !== nota) {
+        setNfOk(sel.dataset.nf, { nota }, { flushNow: true });
+      }
       onNfRespEdited(sel.dataset.nf);
     });
   });
   root.querySelectorAll('.nf-resp-nota').forEach(inp => {
     inp.addEventListener('click', e => e.stopPropagation());
-    inp.addEventListener('input', () => setNfResp(inp.dataset.nf, { nota: inp.value }));
+    inp.addEventListener('input', () => {
+      setNfResp(inp.dataset.nf, { nota: inp.value });
+      setNfOk(inp.dataset.nf, { nota: inp.value });
+    });
+    inp.addEventListener('blur', () => {
+      flushNfResp();
+      flushNfOk();
+    });
   });
 }
 
@@ -12034,6 +12058,34 @@ window.FretesDebug = {
     });
     const ocPendOk = recOc.status === 'flag' && nfIsOverchargeSuspect(recOc) && !nfIsReentrega(recOc);
 
+    const expRe = cteEsperado(24942);
+    const kReU = normNFKey('9779101');
+    const kReD = normNFKey('9779102');
+    nfRespByCo[co] = nfRespByCo[co] || {};
+    nfRespByCo[co][kReU] = { nf: '9779101', resp: 'Unilog', nota: 'reentrega teste' };
+    nfRespByCo[co][kReD] = { nf: '9779102', resp: 'Delta', nota: 'delta teste' };
+    const recReU = buildNfRecord({
+      nf: '9779101', valorNF: 24942, temDevolucao: false,
+      ctes: [
+        { numCte: '1705172', pago: expRe },
+        { numCte: '1709910', pago: expRe / 2 }
+      ]
+    });
+    const recReD = buildNfRecord({
+      nf: '9779102', valorNF: 24942, temDevolucao: false,
+      ctes: [
+        { numCte: '1705172', pago: expRe },
+        { numCte: '1709910', pago: expRe / 2 }
+      ]
+    });
+    const reUOk = nfIsReentrega(recReU) && recReU.custoKo === 1 && recReU.custoOk !== 1
+      && recReU.diff > 0.5 && recReU.aceiteDevDelta < 0.05
+      && unilogClaimNFs([recReU]).length === 1;
+    const reDOk = nfIsReentrega(recReD) && recReD.custoOk === 1 && recReD.diff <= 0.5
+      && recReD.aceiteDevDelta > 0.5 && !unilogClaimNFs([recReD]).length;
+    delete nfRespByCo[co][kReU];
+    delete nfRespByCo[co][kReD];
+
     const co = fteCompany();
     const kUni = normNFKey('107131');
     const kDel = normNFKey('107132');
@@ -12110,9 +12162,9 @@ window.FretesDebug = {
     delete nfRespByCo[co][kDel];
     delete nfRespByCo[co][kPor];
 
-    if (!mixOk || !allValOk || !allRejOk || !pendOk || !ocPendOk || !uniOk || !delOk || !porOk || !ocDevFree || !ok815 || !staleOk) {
+    if (!mixOk || !allValOk || !allRejOk || !pendOk || !ocPendOk || !reUOk || !reDOk || !uniOk || !delOk || !porOk || !ocDevFree || !ok815 || !staleOk) {
       console.warn('[Fretes] CT-e validação / devolução overcharge checks failed', {
-        mixOk, allValOk, allRejOk, pendOk, ocPendOk, uniOk, delOk, porOk, ocDevFree, ok815, staleOk,
+        mixOk, allValOk, allRejOk, pendOk, ocPendOk, reUOk, reDOk, uniOk, delOk, porOk, ocDevFree, ok815, staleOk,
         recMix, recAllVal, recAllRej, recPend, recUni, recDel, recPor, rec815, ocSample
       });
     } else console.debug('[Fretes] CT-e validação / devolução overcharge OK');
