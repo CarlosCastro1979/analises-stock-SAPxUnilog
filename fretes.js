@@ -1,5 +1,5 @@
-// fretes.js v1.8.157 — Excel Unilog com aba resumo (positivo, negativo e saldo)
-const FRETES_JS_VERSION = '1.8.157';
+// fretes.js v1.8.158 — não esperado é só o que ainda não tem culpa
+const FRETES_JS_VERSION = '1.8.158';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -5568,18 +5568,25 @@ function computeSummary(list, fileName) {
   const totalAceite = billed.reduce((s, x) => s + num(x.aceite), 0);
   const excessoBruto = billed.reduce((s, x) => s + num(x.diff), 0);
   let ajusteDevOficial = 0, ajusteDevExtra = 0;
+  let excessoUnilog = 0, excessoAberto = 0;
   billed.forEach(x => {
     const moved = num(x.ajusteDevolvido);
-    if (!(moved > 0)) return;
-    if (x.ajusteDevOficial) ajusteDevOficial += moved;
-    else ajusteDevExtra += moved;
+    if (moved > 0) {
+      if (x.ajusteDevOficial) ajusteDevOficial += moved;
+      else ajusteDevExtra += moved;
+    }
+    // Delta e OK já saíram do diff (adicionais válidos). Unilog marcado fica por aprovar.
+    if (culpaRespOf(x) === 'Unilog') excessoUnilog += num(x.diff);
+    else excessoAberto += num(x.diff);
   });
   const creditoUnilogDev = FTE_COBRANCA_CREDITO_UNILOG_DEV;
-  // O boleto já aprovado sai do não esperado uma vez. Marcar Unilog numa NF
-  // não mexe neste número — o valor fica no não esperado até nova lista aceite.
+  // O boleto já está nos ajustes. Não há lista de CT-e desse crédito, por isso
+  // sai em bloco da fila marcada Unilog — não do que ainda ninguém assumiu.
+  const creditoNaFila = Math.min(creditoUnilogDev, Math.max(0, excessoUnilog));
+  const porAprovarUnilog = excessoUnilog - creditoNaFila;
   const creditoGap = creditoUnilogDev;
   const ajusteDevAcima = 0;
-  const excesso = excessoBruto - creditoGap;
+  const excesso = excessoAberto - (creditoUnilogDev - creditoNaFila);
   const dates = list.flatMap(x => x.ctes.map(c => parseCteDateValue(c.dtCte))).filter(Boolean);
   const periodoInicio = dates.length ? new Date(Math.min(...dates)) : null;
   const periodoFim = dates.length ? new Date(Math.max(...dates)) : null;
@@ -5647,7 +5654,7 @@ function computeSummary(list, fileName) {
 
   return {
     fileName, totalNF: billed.length, totalPago, debitoUnilog, totalValorNF, totalEsperado, excesso,
-    excessoBruto, creditoUnilogDev, creditoGap, ajusteDevOficial, ajusteDevExtra, ajusteDevAcima,
+    excessoBruto, excessoUnilog, excessoAberto, porAprovarUnilog, creditoUnilogDev, creditoGap, ajusteDevOficial, ajusteDevExtra, ajusteDevAcima,
     pctPagoSobreNF: totalValorNF ? totalPago / totalValorNF : 0,
     excessoPositivo, deficit, excessoPct: totalEsperado ? excesso / totalEsperado : 0,
     periodoInicio, periodoFim, byStatus, excessoByStatus, pagoByStatus,
@@ -6236,9 +6243,11 @@ function exportFullWorkbook() {
     ['% pago sobre NFs', s.pctPagoSobreNF],
     ['Esperado (6%+imp.)', s.totalEsperado],
     ['Adicionais válidos', s.totalAceite || 0],
-    ['Não esperado (bruto)', s.excessoBruto != null ? s.excessoBruto : s.excesso],
-    ['Crédito devoluções Unilog (2Q Nov)', s.creditoUnilogDev || 0],
-    ['Não esperado (líquido)', s.excesso],
+    ['Diferença ainda em aberto (bruto)', s.excessoBruto != null ? s.excessoBruto : s.excesso],
+    ['Por aprovar Unilog (marcado)', s.excessoUnilog || 0],
+    ['Crédito devoluções Unilog (2Q Nov) — já nos ajustes', s.creditoUnilogDev || 0],
+    ['Por aprovar Unilog (líquido do crédito)', s.porAprovarUnilog || 0],
+    ['Não esperado (ainda sem culpa)', s.excesso],
     ['Ajustes de cobrança — CT-e não validados Unilog (s/ imp. oficial)', s.ajusteCobrancaNet || s.exclPagoCteNet || FTE_UNILOG_INVALID_NET_TOTAL],
     ['Ajustes de cobrança — CT-e não validados Unilog (c/ imp. oficial)', s.exclPagoCte || FTE_UNILOG_INVALID_GROSS_TOTAL],
     ['Ajustes de cobrança — desconto anomalias SAP', FTE_COBRANCA_DESC_SAP_TOTAL],
@@ -6647,9 +6656,9 @@ function renderAll() {
       <div class="sub">${s.totalNF} NF · cada CT-e uma vez · faturação ${fmtMoney(s.totalValorNF)}</div></div>
     <div class="kpi"><div class="label">Esperado (6%+imp.)</div><div class="value">${fmtMoney(s.totalEsperado)}</div><div class="sub">1 CT-e por NF</div></div>
     <div class="kpi"><div class="label">Adicionais válidos</div><div class="value">${fmtMoney(s.totalAceite || 0)}</div><div class="sub">mín ${fmtMoney(s.aceiteMin || 0)} · TDE ${fmtMoney(s.aceiteTde || 0)} · Delta ${fmtMoney(s.aceiteDevDelta || 0)} · validado ${fmtMoney(s.aceiteManual || 0)}</div></div>
-    <div class="kpi flag" title="Tudo o que não é 6%+impostos, TDE, frete mínimo ou culpa Delta já dada como OK. Culpa Unilog fica aqui até a lista de CT-e aceite.">
+    <div class="kpi flag" title="Só o que ainda não tem culpa Delta nem Unilog. O que marcaste Unilog está por aprovar. O crédito do boleto já está nos ajustes.">
       <div class="label">Não esperado</div><div class="value">${fmtMoney(s.excesso)}</div>
-      <div class="sub">crédito já aprovado ${fmtMoney(s.creditoUnilogDev)} já saiu daqui</div></div>
+      <div class="sub">ainda sem culpa Delta nem Unilog</div></div>
     <div class="kpi qz-kpi-filter" data-cte-goto="errosret" role="button" tabindex="0" title="Só descontos que a Unilog já aceitou: 82 CT-e, devoluções do boleto e anomalias SAP.">
       <div class="label">Ajustes de cobrança</div>
       <div class="value">${fmtMoney(-(s.ajusteCobranca || 0))}</div>
@@ -6699,12 +6708,13 @@ function renderAll() {
   });
 
   const reconcileBox = $('reconcileBox');
-  const lado = num(s.totalEsperado) + num(s.totalAceite) + num(s.excesso);
+  const porAprovar = num(s.porAprovarUnilog);
+  const lado = num(s.totalEsperado) + num(s.totalAceite) + porAprovar + num(s.excesso);
   const liquido = debito - num(s.ajusteCobranca);
   const bate = Math.abs(liquido - lado) < 0.05;
   if (reconcileBox) reconcileBox.innerHTML = `
     <div class="reconcile">
-      <strong>Reconciliação:</strong> Débito Unilog ${fmtMoney(debito)} − Ajustes ${fmtMoney(s.ajusteCobranca)} = Esperado ${fmtMoney(s.totalEsperado)} + Adicionais válidos ${fmtMoney(s.totalAceite || 0)} + Não esperado ${fmtMoney(s.excesso)}
+      <strong>Reconciliação:</strong> Débito Unilog ${fmtMoney(debito)} − Ajustes ${fmtMoney(s.ajusteCobranca)} = Esperado ${fmtMoney(s.totalEsperado)} + Adicionais válidos ${fmtMoney(s.totalAceite || 0)} + Por aprovar Unilog ${fmtMoney(porAprovar)} + Não esperado ${fmtMoney(s.excesso)}
       <div class="eq">
         <span class="chip ok"><strong>${fmtMoney(debito)}</strong> débito</span>
         <span>−</span>
@@ -6714,10 +6724,12 @@ function renderAll() {
         <span>+</span>
         <span class="chip">${fmtMoney(s.totalAceite || 0)} válidos</span>
         <span>+</span>
+        <span class="chip">${fmtMoney(porAprovar)} por aprovar</span>
+        <span>+</span>
         <span class="chip pos">${fmtMoney(s.excesso)} não esperado</span>
         <span style="color:var(--gray);font-size:12px;">(${bate ? '✓ bate certo' : 'verificar arredondamentos'})</span>
       </div>
-      <div style="margin-top:8px;font-size:11px;color:var(--muted);">Adicionais válidos = TDE cobrada, frete mínimo e culpa Delta já dada como OK. Não esperado é o resto, incluindo culpa Unilog. O crédito já aprovado de ${fmtMoney(s.creditoUnilogDev)} (boleto) já saiu do não esperado e está nos ajustes, com os 82 CT-e e as anomalias SAP.</div>
+      <div style="margin-top:8px;font-size:11px;color:var(--muted);">Não esperado é só o que ainda não tem culpa Delta nem Unilog. O que marcaste Unilog fica por aprovar (${fmtMoney(s.excessoUnilog || 0)}). O crédito de ${fmtMoney(s.creditoUnilogDev)} já está nos ajustes e sai dessa fila, porque as notas desse boleto não estão identificadas uma a uma.</div>
     </div>`;
   renderResumoLists();
 
@@ -7377,7 +7389,7 @@ function devExplainKpiHtml() {
   const t = devExpTotals(list);
   return `<div class="kpi flag qz-kpi-filter" id="fte-devExpKpi" data-cte-goto="devexp" role="button" tabindex="0" title="Ver devoluções por explicar e indicar responsabilidade">
     <div class="label">Devolução — por explicar ↩</div><div class="value">${t[''].n} / ${list.length}</div>
-    <div class="sub">Unilog ${t.Unilog.n} · ${fmtMoney(t.Unilog.excesso)} no não esperado · Delta ${t.Delta.n} · ${fmtMoney(t.Delta.valido)} válido</div></div>`;
+    <div class="sub">Unilog ${t.Unilog.n} · ${fmtMoney(t.Unilog.excesso)} por aprovar · Delta ${t.Delta.n} · ${fmtMoney(t.Delta.valido)} válido</div></div>`;
 }
 
 function updateDevExpKpi() {

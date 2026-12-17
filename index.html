@@ -580,7 +580,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.157 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.158 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2093,7 +2093,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.157 — Resumo no Excel da Unilog:</strong> a primeira aba soma o que está por validar. Positivo é o que a Unilog cobrou a mais (CT-e em 2 quinzenas, devoluções e reentregas). Negativo é o TDE que ainda não cobrou. O saldo é positivo menos negativo.
+        <strong>Atualização v1.8.158 — Não esperado só sem culpa:</strong> o cartão deixa de incluir o que já marcaste como Unilog e deixa de descontar outra vez o crédito de R$ 4.804,84. Esse crédito continua só nos ajustes. O que está marcado Unilog fica na fila por aprovar.
+        <br><strong>Atualização v1.8.157 — Resumo no Excel da Unilog:</strong> a primeira aba soma o que está por validar. Positivo é o que a Unilog cobrou a mais (CT-e em 2 quinzenas, devoluções e reentregas). Negativo é o TDE que ainda não cobrou. O saldo é positivo menos negativo.
         <br><strong>Atualização v1.8.156 — Devolução com um só CT-e:</strong> se o retorno é o único CT-e e fecha nos 6%, o Excel deixa de pôr zero e leva o valor desse frete como reembolso.
         <br><strong>Atualização v1.8.155 — Excel Unilog com o que faltou cobrar:</strong> a aba <strong>Por cobrar Unilog</strong> junta o TDE que a Unilog não cobrou nas NF antigas de clientes que passaram a ter TDE.
         <br><strong>Atualização v1.8.154 — Um Excel para a Unilog:</strong> no Resumo, o botão <strong>Excel para a Unilog</strong> gera um ficheiro com 3 abas: CT-e cobrados em 2 quinzenas, devoluções Unilog ainda por aprovar como reembolso, e reentregas Unilog ainda por aprovar. «Possível cobrança a mais» não repete estas NF.
@@ -10900,7 +10901,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.1.4');
     });
   }
-  load('fretes.js', 'v=1.8.157', function () {
+  load('fretes.js', 'v=1.8.158', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.44', function () {
       load('total-brasil.js', 'v=1.0.2');
