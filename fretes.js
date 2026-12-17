@@ -1,5 +1,5 @@
-// fretes.js v1.8.168 — TDE R$ 300 e frete mínimo novo a partir de nov/2026 (carta Unilog 06/11/2026)
-const FRETES_JS_VERSION = '1.8.168';
+// fretes.js v1.8.169 — novembro aceita o piso novo e, se a cobrança ainda for a antiga, o piso anterior
+const FRETES_JS_VERSION = '1.8.169';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -4495,8 +4495,27 @@ function fteTdeDe(when) {
   return fteTarifaNova(when) ? CTE_TDE_NOVO : CTE_FIX_SURCHARGE;
 }
 
+/** Novembro aceita a TDE nova e, se a cobrança ainda for a antiga, também os R$ 165. */
+function fteTdeValores(when) {
+  return fteTarifaNova(when) ? [CTE_TDE_NOVO, CTE_FIX_SURCHARGE] : [CTE_FIX_SURCHARGE];
+}
+
+function fteTdeMatch(diff, when) {
+  const d = num(diff);
+  for (const tde of fteTdeValores(when)) {
+    if (Math.abs(d - tde) <= CTE_TDE_TOL) return tde;
+    if (Math.abs(d - tde * CTE_TAX_GROSSUP) <= CTE_TDE_TOL) return tde;
+  }
+  return 0;
+}
+
 function fteMinTabela(when) {
   return fteTarifaNova(when) ? CTE_FRETE_MIN_UF_NOVO : CTE_FRETE_MIN_UF;
+}
+
+/** Novembro: piso novo e, se o pago fechar no piso anterior, esse também. */
+function fteMinTabelas(when) {
+  return fteTarifaNova(when) ? [CTE_FRETE_MIN_UF_NOVO, CTE_FRETE_MIN_UF] : [CTE_FRETE_MIN_UF];
 }
 
 /**
@@ -4903,7 +4922,7 @@ function splitCtesReentrega(ctes, valorNF, when) {
   const v = num(valorNF);
   const esperado = cteEsperado(v);
   if (!(esperado > 1)) return null;
-  const tdeGross = fteTdeDe(when) * CTE_TAX_GROSSUP;
+  const tdeGrosses = fteTdeValores(when).map(v => v * CTE_TAX_GROSSUP);
   const near = (a, b) => Math.abs(num(a) - num(b)) <= Math.max(1, Math.abs(num(b)) * 0.015);
   const tipoRe = c => /re\s*-?\s*entrega/i.test(String(c?.tipoOp || ''));
   const extrasOf = (base) => billed.filter(c => c !== base && (
@@ -4916,7 +4935,7 @@ function splitCtesReentrega(ctes, valorNF, when) {
   billed.forEach(c => {
     const p = num(c.pago);
     const asPlain = near(p, esperado);
-    const asTde = near(p, esperado + tdeGross);
+    const asTde = tdeGrosses.some(g => near(p, esperado + g));
     if (!asPlain && !asTde) return;
     const reent = extrasOf(c);
     if (!reent.length) return;
@@ -4940,11 +4959,7 @@ function splitCtesReentrega(ctes, valorNF, when) {
 function fmtPp(v) { return (v * 100).toFixed(2) + ' p.p.'; }
 
 function isTdeDiff(diff, when) {
-  const d = num(diff);
-  const tde = fteTdeDe(when);
-  if (Math.abs(d - tde) <= CTE_TDE_TOL) return true;
-  // A TDE também leva o gross-up de 11,25% (165 → ~185,92; 300 → ~338,03).
-  return Math.abs(d - tde * CTE_TAX_GROSSUP) <= CTE_TDE_TOL;
+  return fteTdeMatch(diff, when) > 0;
 }
 
 function normUf(v) {
@@ -4957,27 +4972,33 @@ function normUf(v) {
 function freteMinMatch(pago, esperado, uf, when) {
   const pagoNet = num(pago) / CTE_TAX_GROSSUP;
   const esperadoNet = num(esperado) / CTE_TAX_GROSSUP;
-  const tabela = fteMinTabela(when);
+  const tabelas = fteMinTabelas(when);
   const tryOne = (minBase) => {
     if (!(minBase > 0) || esperadoNet >= minBase - 0.05) return null;
     const minGross = minBase * CTE_TAX_GROSSUP;
     const tol = Math.max(1, minBase * 0.015);
-    const tde = isTdeDiff(num(pago) - minGross, when);
+    const tdeValor = fteTdeMatch(num(pago) - minGross, when);
+    const tde = tdeValor > 0;
     if (Math.abs(pagoNet - minBase) > tol && !tde) return null;
-    return { minBase, extra: minGross - num(esperado), tde };
+    return { minBase, extra: minGross - num(esperado), tde, tdeValor };
   };
   const code = normUf(uf);
   if (code) {
-    if (tabela[code] == null) return null;
-    const hit = tryOne(tabela[code]);
-    return hit ? { uf: code, ...hit } : null;
+    for (const tabela of tabelas) {
+      if (tabela[code] == null) continue;
+      const hit = tryOne(tabela[code]);
+      if (hit) return { uf: code, ...hit };
+    }
+    return null;
   }
   let best = null;
-  Object.values(tabela).forEach(minBase => {
-    const hit = tryOne(minBase);
-    if (!hit) return;
-    const dist = Math.abs(pagoNet - minBase);
-    if (!best || dist < best.dist) best = { dist, uf: '', ...hit };
+  tabelas.forEach(tabela => {
+    Object.values(tabela).forEach(minBase => {
+      const hit = tryOne(minBase);
+      if (!hit) return;
+      const dist = Math.abs(pagoNet - minBase);
+      if (!best || dist < best.dist) best = { dist, uf: '', ...hit };
+    });
   });
   return best;
 }
@@ -5025,11 +5046,11 @@ function analyzeSingleCteMotivo(pago, esperado, pct, uf, when) {
   const diff = pago - esperado;
   const pctNet = pct / CTE_TAX_GROSSUP;
   const diffPct = pctNet - CTE_PCT_TARGET;
-  const tdeValor = fteTdeDe(when);
+  const tdeValor = fteTdeMatch(diff, when) || fteTdeDe(when);
   const minHit = freteMinMatch(pago, esperado, uf, when);
   if (minHit) {
     const onde = minHit.uf ? ` ${minHit.uf}` : '';
-    const tdeTxt = minHit.tde ? ` + TDE ${fmtMoney(tdeValor)}` : '';
+    const tdeTxt = minHit.tde ? ` + TDE ${fmtMoney(minHit.tdeValor || tdeValor)}` : '';
     return {
       status: 'ok',
       tde: !!minHit.tde,
@@ -5227,7 +5248,7 @@ function buildNfRecord(g) {
     const nDev = ctes.filter(c => c.devolucao).length;
     const pendente = ctes.filter(c => c.validacao === 'pendente').length;
     if (isTdeDiff(diff, when)) tde = true;
-    const tdeNote = tde ? ` Excedente ${fmtMoney(fteTdeDe(when))} = TDE (não é divergência de valor).` : '';
+    const tdeNote = tde ? ` Excedente ${fmtMoney(fteTdeMatch(diff, when) || fteTdeDe(when))} = TDE (não é divergência de valor).` : '';
     if (temDevolucao) {
       status = 'dev';
       motivo = `${nCte} CT-e (${nDev} devolução). Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperadoBase)} — desvio ${fmtMoney(pago - esperadoBase)}. Validar cada CT-e abaixo${pendente ? ` (${pendente} pendentes)` : ''}.${tdeNote}`;
@@ -12613,14 +12634,29 @@ window.FretesDebug = {
       nf: 'TEST-MIN-AP', valorNF: 1000, uf: 'AP', mesKey: '2026-11', temDevolucao: false,
       ctes: [{ numCte: '90006', pago: 450 * CTE_TAX_GROSSUP, uf: 'AP' }]
     });
+    const recOldInNov = buildNfRecord({
+      nf: 'TEST-MIN-OLD-NOV', valorNF: 417.80, uf: 'SP', mesKey: '2026-11', temDevolucao: false,
+      ctes: [{ numCte: '90007', pago: 29 * CTE_TAX_GROSSUP, uf: 'SP' }]
+    });
+    const recNear = buildNfRecord({
+      nf: 'TEST-MIN-3179', valorNF: 417.80, uf: 'SP', mesKey: '2026-11', temDevolucao: false,
+      ctes: [{ numCte: '90008', pago: 31.79, uf: 'SP' }]
+    });
+    const recTdeOldNov = buildNfRecord({
+      nf: 'TEST-TDE-OLD-NOV', valorNF: 5000, uf: 'SP', mesKey: '2026-11', temDevolucao: false,
+      ctes: [{ numCte: '90009', pago: cteEsperado(5000) + tdeOut, uf: 'SP' }]
+    });
     const ok = recNov.freteMin && recNov.freteMinBase === 186 && !nfSemDecisao(recNov)
       && !recOut.freteMin && recOut.status === 'min'
       && recTdeNov.tde && recTdeNov.status === 'ok' && !nfSemDecisao(recTdeNov)
       && recTdeOut.tde && recTdeOut.status === 'ok'
       && recBoth.freteMin && recBoth.tde && recBoth.freteMinBase === 186
       && recAp.freteMin && recAp.freteMinBase === 450 && recAp.freteMinUf === 'AP'
+      && recOldInNov.freteMin && recOldInNov.freteMinBase === 29 && !nfSemDecisao(recOldInNov)
+      && recNear.freteMin && recNear.freteMinBase === 29 && !nfSemDecisao(recNear)
+      && recTdeOldNov.tde && recTdeOldNov.status === 'ok' && !nfSemDecisao(recTdeOldNov)
       && fteTdeDe('2026-10') === 165 && fteTdeDe('2026-11') === 300;
-    if (!ok) console.warn('[Fretes] tarifa nov/2026 checks failed', { recNov, recOut, recTdeNov, recTdeOut, recBoth, recAp });
+    if (!ok) console.warn('[Fretes] tarifa nov/2026 checks failed', { recNov, recOut, recTdeNov, recTdeOut, recBoth, recAp, recOldInNov, recNear, recTdeOldNov });
     else console.debug('[Fretes] tarifa nov/2026 OK');
   } catch (err) {
     console.warn('[Fretes] tarifa nov/2026 checks threw', err);
