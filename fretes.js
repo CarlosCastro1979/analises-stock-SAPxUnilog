@@ -1,5 +1,5 @@
-// fretes.js v1.8.166 — transferências internas Delta (camião) ficam fora em qualquer quinzena
-const FRETES_JS_VERSION = '1.8.166';
+// fretes.js v1.8.167 — cliente: SAP, ou destinatário Unilog quando a NF ainda não está no ZFACT
+const FRETES_JS_VERSION = '1.8.167';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -1253,7 +1253,7 @@ async function persistFretesFile(slot, fileName, arrayBuffer) {
 const NF_COLUMNS = [
   { key: 'nf', label: 'Nota Fiscal', type: 'string' },
   { key: 'dtNF', label: 'Data NF', type: 'date', title: 'Data de emissão (SAP, se carregado)' },
-  { key: 'cliente', label: 'Cliente', type: 'string', title: 'Nome do cliente (SAP, se carregado)' },
+  { key: 'cliente', label: 'Cliente', type: 'string', title: 'Nome do cliente no SAP. Se a NF ainda não está no ZFACT, usa o destinatário da Unilog.' },
   { key: 'transportador', label: 'Transportador', type: 'string' },
   { key: 'modalidade', label: 'Modal.', type: 'string' },
   { key: 'valorNF', label: 'Valor NF (Unilog)', type: 'number', right: true, title: 'Valor da NF no Excel Unilog' },
@@ -3187,6 +3187,7 @@ function applySapToNf(nf) {
   nf.sapAnomalyReason = nf.sapMissing ? buildSapMissingReason(nf) : '';
 
   if (!sap) {
+    if (!String(nf.cliente || '').trim() && nf.destinatario) nf.cliente = String(nf.destinatario).trim();
     nf.valorSAP = null;
     nf.valorDiff = null;
     nf.sapValorMismatch = false;
@@ -3194,6 +3195,7 @@ function applySapToNf(nf) {
   }
 
   if (sap.cliente) nf.cliente = sap.cliente;
+  else if (!String(nf.cliente || '').trim() && nf.destinatario) nf.cliente = String(nf.destinatario).trim();
 
   // Keep quinzenal Data NF before SAP overwrite (month bucketing fallback)
   if (nf.dtNF && !nf.dtNFQz && !nf.dtSAP) {
@@ -5226,7 +5228,7 @@ function buildNfRecord(g) {
   }
 
   return settleAceite({
-    nf: g.nf, cliente: g.cliente || '', destinatario: g.destinatario || '',
+    nf: g.nf, cliente: g.cliente || g.destinatario || '', destinatario: g.destinatario || '',
     transfInterna: !!g.transfInterna,
     transportador: g.transportador, modalidade: g.modalidade,
     valorNF: g.valorNF, valorUnilog: g.valorNF, valorSAP: null, valorDiff: null,
