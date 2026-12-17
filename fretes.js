@@ -1,5 +1,5 @@
-// fretes.js v1.8.167 — cliente: SAP, ou destinatário Unilog quando a NF ainda não está no ZFACT
-const FRETES_JS_VERSION = '1.8.167';
+// fretes.js v1.8.168 — TDE R$ 300 e frete mínimo novo a partir de nov/2026 (carta Unilog 06/11/2026)
+const FRETES_JS_VERSION = '1.8.168';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -3238,7 +3238,7 @@ function applySapToNf(nf) {
     nf.valorNF = sapVal;
     nf.pct = nf.valorNF > 0 ? nf.pago / nf.valorNF : 0;
     const esperadoBase = cteEsperado(nf.valorNF);
-    const judged = (nf.nCte === 1 || nf.pagoCoalescedOnce) ? analyzeSingleCteMotivo(nf.pago, esperadoBase, nf.pct, nf.uf) : null;
+    const judged = (nf.nCte === 1 || nf.pagoCoalescedOnce) ? analyzeSingleCteMotivo(nf.pago, esperadoBase, nf.pct, nf.uf, nf.mesKey || nf.dtNF) : null;
     nf.esperado = esperadoBase;
     nf.esperadoBase = esperadoBase;
     if (judged?.tde || judged?.freteMin) {
@@ -4450,15 +4450,54 @@ const CTE_PCT_HIGH = 0.061;
 /** Unilog: 2% ISS + 9,25% PIS/COFINS gross-up on the 6% (×1/0,8875), same as every Resumo. */
 const CTE_TAX_RATE = 0.1125;
 const CTE_TAX_GROSSUP = 1 / (1 - CTE_TAX_RATE);
-/** TDE — flat delivery fee on top of 6% + tax. Not a divergence. */
+/** TDE — flat delivery fee on top of 6% + tax. Not a divergence. Até out/2026. */
 const CTE_FIX_SURCHARGE = 165;
 const CTE_TDE_TOL = 1;
+/**
+ * Revisão Unilog de 06/11/2026: TDE R$ 300 e frete mínimo novo, origem SP.
+ * Vale nas quinzenas a partir de nov/2026. Outubro e antes ficam na tabela anterior.
+ */
+const FTE_TARIFA_NOVA_DESDE = '2026-11';
+const CTE_TDE_NOVO = 300;
 /** Frete mínimo por UF de destino (valor sem impostos, mesma base do Total Fatura). Abaixo disto cobram o mínimo. */
 const CTE_FRETE_MIN_UF = {
   AC: 162.50, AL: 60, AM: 123.50, BA: 60, CE: 60, DF: 60, ES: 42, GO: 42,
   MA: 79.80, MG: 42, MS: 79.80, MT: 79.80, PA: 79.80, PB: 60, PE: 60, PI: 117,
   PR: 42, RJ: 42, RN: 79.90, RR: 123.50, RO: 79.90, RS: 55, SC: 46, SE: 60, SP: 29, TO: 79.80
 };
+const CTE_FRETE_MIN_UF_NOVO = {
+  AC: 450, AL: 400, AM: 450, AP: 450, BA: 400, CE: 400, DF: 300, ES: 250, GO: 300,
+  MA: 400, MG: 320, MS: 350, MT: 350, PA: 450, PB: 400, PE: 400, PI: 400,
+  PR: 300, RJ: 230, RN: 400, RO: 450, RR: 450, RS: 300, SC: 300, SE: 400, SP: 186, TO: 450
+};
+
+function fteMesKeyOf(when) {
+  if (when == null || when === '') return '';
+  if (typeof when === 'object' && !(when instanceof Date)) {
+    return fteMesKeyOf(when.mesKey || when.qzMesKey || when.dtNF || when.dtNFQz || '');
+  }
+  if (when instanceof Date && !isNaN(when.getTime())) {
+    return when.getFullYear() + '-' + String(when.getMonth() + 1).padStart(2, '0');
+  }
+  const s = String(when).trim();
+  if (/^\d{4}-\d{2}/.test(s)) return s.slice(0, 7);
+  const d = parseSapBrDate(s);
+  if (d) return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  return '';
+}
+
+function fteTarifaNova(when) {
+  const mes = fteMesKeyOf(when);
+  return !!mes && mes >= FTE_TARIFA_NOVA_DESDE;
+}
+
+function fteTdeDe(when) {
+  return fteTarifaNova(when) ? CTE_TDE_NOVO : CTE_FIX_SURCHARGE;
+}
+
+function fteMinTabela(when) {
+  return fteTarifaNova(when) ? CTE_FRETE_MIN_UF_NOVO : CTE_FRETE_MIN_UF;
+}
 
 /**
  * Ajustes de cobrança reconhecidos (v1.8.142).
@@ -4858,13 +4897,13 @@ function ctePagoIsReentrega(pago, valorNF) {
  * Primeiro CT-e = 6% + impostos, com a TDE no máximo uma vez.
  * Reentrega = outro CT-e a 3% da NF, ou metade do primeiro.
  */
-function splitCtesReentrega(ctes, valorNF) {
+function splitCtesReentrega(ctes, valorNF, when) {
   const billed = (ctes || []).filter(c => c && num(c.pago) > 0 && !c.cobrancaExcluir);
   if (billed.length < 2) return null;
   const v = num(valorNF);
   const esperado = cteEsperado(v);
   if (!(esperado > 1)) return null;
-  const tdeGross = CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP;
+  const tdeGross = fteTdeDe(when) * CTE_TAX_GROSSUP;
   const near = (a, b) => Math.abs(num(a) - num(b)) <= Math.max(1, Math.abs(num(b)) * 0.015);
   const tipoRe = c => /re\s*-?\s*entrega/i.test(String(c?.tipoOp || ''));
   const extrasOf = (base) => billed.filter(c => c !== base && (
@@ -4900,37 +4939,41 @@ function splitCtesReentrega(ctes, valorNF) {
 
 function fmtPp(v) { return (v * 100).toFixed(2) + ' p.p.'; }
 
-function isTdeDiff(diff) {
+function isTdeDiff(diff, when) {
   const d = num(diff);
-  if (Math.abs(d - CTE_FIX_SURCHARGE) <= CTE_TDE_TOL) return true;
-  // TDE de R$ 165 também leva o gross-up de 11,25% → Δ ≈ R$ 185,92, não é divergência.
-  return Math.abs(d - CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP) <= CTE_TDE_TOL;
+  const tde = fteTdeDe(when);
+  if (Math.abs(d - tde) <= CTE_TDE_TOL) return true;
+  // A TDE também leva o gross-up de 11,25% (165 → ~185,92; 300 → ~338,03).
+  return Math.abs(d - tde * CTE_TAX_GROSSUP) <= CTE_TDE_TOL;
 }
 
 function normUf(v) {
   const s = String(v || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
-  return CTE_FRETE_MIN_UF[s] != null ? s : '';
+  if (s.length !== 2) return '';
+  return (CTE_FRETE_MIN_UF[s] != null || CTE_FRETE_MIN_UF_NOVO[s] != null) ? s : '';
 }
 
 /** 6%+tax below the UF minimum and pago is that minimum (optionally + TDE). Extra is not a divergence. */
-function freteMinMatch(pago, esperado, uf) {
+function freteMinMatch(pago, esperado, uf, when) {
   const pagoNet = num(pago) / CTE_TAX_GROSSUP;
   const esperadoNet = num(esperado) / CTE_TAX_GROSSUP;
+  const tabela = fteMinTabela(when);
   const tryOne = (minBase) => {
     if (!(minBase > 0) || esperadoNet >= minBase - 0.05) return null;
     const minGross = minBase * CTE_TAX_GROSSUP;
     const tol = Math.max(1, minBase * 0.015);
-    const tde = isTdeDiff(num(pago) - minGross);
+    const tde = isTdeDiff(num(pago) - minGross, when);
     if (Math.abs(pagoNet - minBase) > tol && !tde) return null;
     return { minBase, extra: minGross - num(esperado), tde };
   };
   const code = normUf(uf);
   if (code) {
-    const hit = tryOne(CTE_FRETE_MIN_UF[code]);
+    if (tabela[code] == null) return null;
+    const hit = tryOne(tabela[code]);
     return hit ? { uf: code, ...hit } : null;
   }
   let best = null;
-  Object.values(CTE_FRETE_MIN_UF).forEach(minBase => {
+  Object.values(tabela).forEach(minBase => {
     const hit = tryOne(minBase);
     if (!hit) return;
     const dist = Math.abs(pagoNet - minBase);
@@ -4978,14 +5021,15 @@ function resolveNfCteCount(ctes, qtdFromSource) {
   return Math.max(fromRows, explicit, rowCount);
 }
 
-function analyzeSingleCteMotivo(pago, esperado, pct, uf) {
+function analyzeSingleCteMotivo(pago, esperado, pct, uf, when) {
   const diff = pago - esperado;
   const pctNet = pct / CTE_TAX_GROSSUP;
   const diffPct = pctNet - CTE_PCT_TARGET;
-  const minHit = freteMinMatch(pago, esperado, uf);
+  const tdeValor = fteTdeDe(when);
+  const minHit = freteMinMatch(pago, esperado, uf, when);
   if (minHit) {
     const onde = minHit.uf ? ` ${minHit.uf}` : '';
-    const tdeTxt = minHit.tde ? ` + TDE ${fmtMoney(CTE_FIX_SURCHARGE)}` : '';
+    const tdeTxt = minHit.tde ? ` + TDE ${fmtMoney(tdeValor)}` : '';
     return {
       status: 'ok',
       tde: !!minHit.tde,
@@ -4996,12 +5040,12 @@ function analyzeSingleCteMotivo(pago, esperado, pct, uf) {
       motivo: `Conforme: frete mínimo${onde} ${fmtMoney(minHit.minBase)} (6% + impostos ${fmtMoney(esperado)} ficava abaixo). A mais ${fmtMoney(minHit.extra)} por frete mínimo${tdeTxt} — não é divergência.`
     };
   }
-  if (isTdeDiff(diff)) {
+  if (isTdeDiff(diff, when)) {
     return {
       status: 'ok',
       tde: true,
       freteMin: false,
-      motivo: `Conforme: ${fmtMoney(pago)} = 6% + impostos 11,25% (${fmtMoney(esperado)}) + TDE ${fmtMoney(CTE_FIX_SURCHARGE)} com impostos (${fmtMoney(CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP)}).`
+      motivo: `Conforme: ${fmtMoney(pago)} = 6% + impostos 11,25% (${fmtMoney(esperado)}) + TDE ${fmtMoney(tdeValor)} com impostos (${fmtMoney(tdeValor * CTE_TAX_GROSSUP)}).`
     };
   }
   if (pctNet >= CTE_PCT_LOW && pctNet <= CTE_PCT_HIGH) {
@@ -5023,7 +5067,7 @@ function analyzeSingleCteMotivo(pago, esperado, pct, uf) {
   };
 }
 
-function analyzeCteEntry(cte, idx, valorNF, nCteTotal) {
+function analyzeCteEntry(cte, idx, valorNF, nCteTotal, when) {
   const pago = num(cte.pago);
   const esperadoBase = cteEsperado(valorNF);
   const pct = valorNF > 0 ? pago / valorNF : 0;
@@ -5033,7 +5077,7 @@ function analyzeCteEntry(cte, idx, valorNF, nCteTotal) {
   const diffPct = pctNet - CTE_PCT_TARGET;
   let explicacao;
 
-  const judgedLine = nCteTotal === 1 ? analyzeSingleCteMotivo(pago, esperadoBase, pct, cte.uf) : null;
+  const judgedLine = nCteTotal === 1 ? analyzeSingleCteMotivo(pago, esperadoBase, pct, cte.uf, when) : null;
   if (judgedLine && (judgedLine.freteMin || judgedLine.tde)) {
     esperado = pago;
     diff = 0;
@@ -5123,6 +5167,7 @@ function buildNfRecord(g) {
     devolucao: !!(c.devolucao || isCteDevDeltaOk(c.numCte))
   }));
   const temDevolucao = !!(g.temDevolucao || ctesRaw.some(c => c.devolucao));
+  const when = g.mesKey || g.qzMesKey || g.dtNF || g.dtNFQz || '';
   const exclRaw = ctesRaw.filter(c => c.cobrancaExcluir);
   const billedRaw = ctesRaw.filter(c => !c.cobrancaExcluir);
   const allCteExcl = exclRaw.length > 0 && billedRaw.length === 0;
@@ -5134,7 +5179,7 @@ function buildNfRecord(g) {
     : g.qtdCteFromSource;
   const nCte = billedRaw.length ? resolveNfCteCount(billedRaw, qtdBilled) : 0;
   const ctes = ctesRaw.map((c, i) => {
-    const a = analyzeCteEntry(c, i, g.valorNF, nCteAll);
+    const a = analyzeCteEntry(c, i, g.valorNF, nCteAll, when);
     a.cobrancaExcluir = !!c.cobrancaExcluir;
     hydrateCteValFromPersist(g.nf, a, i);
     return a;
@@ -5156,7 +5201,7 @@ function buildNfRecord(g) {
   let freteMinBase = 0;
   const uf = normUf(g.uf) || normUf((ctes.find(c => c.uf) || {}).uf);
   const billedForOc = billedCtes.filter(c => num(c.pago) > 0 && !isCteDevDeltaOk(c.numCte));
-  const splitRe = splitCtesReentrega(billedCtes, g.valorNF);
+  const splitRe = splitCtesReentrega(billedCtes, g.valorNF, when);
   const reentNow = !!(splitRe && splitRe.reent.length);
   const overchargeFlag = !!(!allCteExcl && !temDevolucao && !reentNow && billedForOc.length >= 2);
   const overchargeEach = overchargeFlag ? num(billedForOc.find(c => num(c.pago) > 0)?.pago) : 0;
@@ -5166,7 +5211,7 @@ function buildNfRecord(g) {
   let status, motivo;
   // Legacy lines (no distinct Num. CTE) repeating the NF-level frete → classify like a single charge.
   if (nCte === 1 || (coalescedOnce && !temDevolucao)) {
-    const judged = analyzeSingleCteMotivo(pago, esperadoBase, pct, uf);
+    const judged = analyzeSingleCteMotivo(pago, esperadoBase, pct, uf, when);
     status = judged.status;
     motivo = judged.motivo;
     tde = !!judged.tde;
@@ -5181,8 +5226,8 @@ function buildNfRecord(g) {
   } else {
     const nDev = ctes.filter(c => c.devolucao).length;
     const pendente = ctes.filter(c => c.validacao === 'pendente').length;
-    if (isTdeDiff(diff)) tde = true;
-    const tdeNote = tde ? ` Excedente ${fmtMoney(CTE_FIX_SURCHARGE)} = TDE (não é divergência de valor).` : '';
+    if (isTdeDiff(diff, when)) tde = true;
+    const tdeNote = tde ? ` Excedente ${fmtMoney(fteTdeDe(when))} = TDE (não é divergência de valor).` : '';
     if (temDevolucao) {
       status = 'dev';
       motivo = `${nCte} CT-e (${nDev} devolução). Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) vs esperado ${fmtMoney(esperadoBase)} — desvio ${fmtMoney(pago - esperadoBase)}. Validar cada CT-e abaixo${pendente ? ` (${pendente} pendentes)` : ''}.${tdeNote}`;
@@ -5268,7 +5313,7 @@ function settleAceite(rec) {
   if (rec.tde) {
     const aberto = Math.max(0, raw - min);
     if (rec.tdeUmaVez) {
-      const cap = num(rec.tdeNoBase) > 0 ? num(rec.tdeNoBase) : CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP;
+      const cap = num(rec.tdeNoBase) > 0 ? num(rec.tdeNoBase) : fteTdeDe(rec) * CTE_TAX_GROSSUP;
       tde = Math.min(aberto, cap);
     } else tde = aberto;
   }
@@ -5851,7 +5896,7 @@ function reentregaCtesOf(x) {
   if (!x || isForaCobranca(x)) return [];
   const billed = billedCtesOf(x).filter(c => num(c.pago) > 0);
   if (billed.length < 2) return [];
-  const split = splitCtesReentrega(billed, x.valorNF ?? x.valorUnilog);
+  const split = splitCtesReentrega(billed, x.valorNF ?? x.valorUnilog, x);
   return split ? split.reent : [];
 }
 
@@ -5924,7 +5969,7 @@ function nfQuando(x) {
   return Number.isFinite(t) ? t : 0;
 }
 
-/** Cliente que passa a cobrar TDE: NF anteriores, já conformes sem os R$ 165, ficam por cobrar. */
+/** Cliente que passa a cobrar TDE: NF anteriores, já conformes sem a TDE, ficam por cobrar. */
 function valoresPorCobrarUnilog(list = currentNFs) {
   const by = {};
   (list || []).forEach(x => {
@@ -5933,7 +5978,6 @@ function valoresPorCobrarUnilog(list = currentNFs) {
     if (!k) return;
     (by[k] = by[k] || []).push(x);
   });
-  const gross = CTE_FIX_SURCHARGE * CTE_TAX_GROSSUP;
   const rows = [];
   Object.values(by).forEach(nfs => {
     const tde = nfs.filter(x => x.tde);
@@ -5944,13 +5988,17 @@ function valoresPorCobrarUnilog(list = currentNFs) {
     if (!dated.length) return;
     const first = dated.slice().sort((a, b) => nfQuando(a) - nfQuando(b))[0];
     const cut = nfQuando(first);
+    const tdeBase = fteTdeDe(first);
+    const gross = tdeBase * CTE_TAX_GROSSUP;
     let nearGross = 0, nearNet = 0;
     tde.forEach(x => {
+      const base = fteTdeDe(x);
+      const g = base * CTE_TAX_GROSSUP;
       const extra = Math.abs(num(x.aceiteTde) || Math.max(0, num(x.pago) - num(x.esperado)));
-      if (Math.abs(extra - gross) <= Math.abs(extra - CTE_FIX_SURCHARGE)) nearGross++;
+      if (Math.abs(extra - g) <= Math.abs(extra - base)) nearGross++;
       else nearNet++;
     });
-    const valor = nearGross >= nearNet ? gross : CTE_FIX_SURCHARGE;
+    const valor = nearGross >= nearNet ? gross : tdeBase;
     nfs.forEach(x => {
       const when = nfQuando(x);
       if (!(when > 0) || when >= cut) return;
@@ -6118,7 +6166,7 @@ function monthExportRowFull(m, label) {
     '% pago/NF': m.pctPagoSobreNF,
     'Excesso % vs esperado': m.excessoPct,
     'Conformes': m.qtd_ok,
-    'Sobretaxa R$165': m.qtd_fix165,
+    'Sobretaxa TDE': m.qtd_fix165,
     'Acima do esperado': m.qtd_min,
     'Com devolução': m.qtd_dev,
     'A investigar': m.qtd_flag,
@@ -6163,7 +6211,7 @@ function buildMonthlyExportRows(rows) {
     'Esperado (6%+imp.)': r['Esperado (6%+imp.)'],
     'Excesso': r['Excesso'],
     '% pago/NF': r['% pago/NF'],
-    'Sobretaxa R$165': r['Sobretaxa R$165'],
+    'Sobretaxa TDE': r['Sobretaxa TDE'],
     'Acima do esperado': r['Acima do esperado'] ?? r['Tarifa mínima'],
     'A investigar': r['A investigar'],
     'Conformes': r['Conformes']
@@ -6616,7 +6664,7 @@ function exportFullWorkbook() {
     [],
     ['Categoria', 'Nº NFs', 'Diferença', 'Pago'],
     ['Conforme (6%+imp.)', s.byStatus.ok, s.excessoByStatus.ok, s.pagoByStatus.ok],
-    ['Sobretaxa fixa (~R$ 165)', s.byStatus.fix165, s.excessoByStatus.fix165, s.pagoByStatus.fix165],
+    ['Sobretaxa fixa (TDE)', s.byStatus.fix165, s.excessoByStatus.fix165, s.pagoByStatus.fix165],
     ['Acima do esperado', s.byStatus.min, s.excessoByStatus.min, s.pagoByStatus.min],
     ['Com devolução', s.byStatus.dev, s.excessoByStatus.dev, s.pagoByStatus.dev],
     ['Sem devolução — investigar', s.byStatus.flag, s.excessoByStatus.flag, s.pagoByStatus.flag],
@@ -6936,7 +6984,7 @@ function renderResumoLists() {
     ${porApurarTable(apurar)}
     <div class="section-title" id="fte-tdeGapTitle">Valores por cobrar Unilog <span class="muted" style="font-weight:400">${tde.length} NF · ${fmtMoney(tde.reduce((s, r) => s + num(r.valor), 0))}</span>
       <button type="button" class="btn bg bs" id="fte-exportTdeGap" style="margin-left:auto">Exportar</button></div>
-    <p class="anomaly-help">Cliente que tem TDE nas NF mais recentes, mas no início houve NF conforme sem os R$ 165. Esse valor não está no débito.</p>
+    <p class="anomaly-help">Cliente que tem TDE nas NF mais recentes, mas no início houve NF conforme sem a TDE (R$ 165 até outubro/2026, R$ 300 desde novembro). Esse valor não está no débito.</p>
     ${resumoListTable('tde', tde)}
     <div class="section-title">${listTitle('dev', 'Devoluções')} <span class="muted" style="font-weight:400">${dev.length} NF</span>
       <button type="button" class="btn bg bs" id="fte-exportDevCulpa" style="margin-left:auto">Exportar</button></div>
@@ -7041,7 +7089,7 @@ function renderAll() {
     } else if (cteAnalysisSource === 'quinzenal') {
       warnEl.style.display = 'block';
       warnEl.className = 'data-warn';
-      warnEl.innerHTML = '<strong>Análise a partir dos quinzenais B2B:</strong> esperado = 6% da NF com impostos 11,25% (gross-up Unilog). Frete mínimo, TDE (R$ 165 já com impostos) e devoluções com responsabilidade Delta ficam em adicionais válidos e não entram na diferença. '
+      warnEl.innerHTML = '<strong>Análise a partir dos quinzenais B2B:</strong> esperado = 6% da NF com impostos 11,25% (gross-up Unilog). Frete mínimo, TDE (R$ 165 até outubro/2026, R$ 300 desde novembro, já com impostos) e devoluções com responsabilidade Delta ficam em adicionais válidos e não entram na diferença. '
         + 'ZFACT continua a alimentar anomalias SAP.';
     } else {
       warnEl.style.display = 'none';
@@ -7160,9 +7208,9 @@ function renderAll() {
   renderResumoLists();
 
   const bd = [
-    { key: 'ok', cls: 'bd-ok', title: 'Conforme (6%+imp.)', desc: '1 CT-e dentro de 5,9%–6,1% da NF depois de tirar os impostos 11,25%, ou com TDE de R$ 165 (não é divergência).' },
-    { key: 'fix165', cls: 'bd-fix165', title: 'Sobretaxa fixa (~R$ 165)', desc: 'Legado — TDE de R$ 165 passa a contar como conforme.' },
-    { key: 'min', cls: 'bd-min', title: 'Acima do esperado', desc: '1 CT-e acima de 6% + impostos, e o pago não é o frete mínimo da UF nem a TDE de R$ 165. Ex.: aéreo, cobrança fora do contrato — podes marcar OK se for válido.' },
+    { key: 'ok', cls: 'bd-ok', title: 'Conforme (6%+imp.)', desc: '1 CT-e dentro de 5,9%–6,1% da NF depois de tirar os impostos 11,25%, ou com TDE (R$ 165 até outubro/2026, R$ 300 desde novembro). Não é divergência.' },
+    { key: 'fix165', cls: 'bd-fix165', title: 'Sobretaxa fixa (TDE)', desc: 'Legado — a TDE passa a contar como conforme.' },
+    { key: 'min', cls: 'bd-min', title: 'Acima do esperado', desc: '1 CT-e acima de 6% + impostos, e o pago não é o frete mínimo da UF nem a TDE do mês. Ex.: aéreo, cobrança fora do contrato — podes marcar OK se for válido.' },
     { key: 'dev', cls: 'bd-dev', title: 'Com devolução', desc: 'Retorno assinalado. Com responsabilidade Delta o excedente sai da diferença e fica em adicionais válidos.' },
     { key: 'flag', cls: 'bd-flag', title: '⚠️ Sem devolução — investigar', desc: 'Múltiplos CT-e sem devolução — cada um pode cobrar % sobre a NF inteira.' },
     { key: 'parcial', cls: 'bd-parcial', title: 'Validado parcial (OK+KO)', desc: 'Alguns CT-e aceites e outros rejeitados. Os rejeitados ficam a enviar à Unilog e no não esperado, até o desconto ser aprovado.' },
@@ -8903,7 +8951,7 @@ function renderErrosRetiradosPanel() {
 
 const CATEGORY_META = {
   ok: { title: 'Conforme (6%+imp.)', cls: 'b-ok' },
-  fix165: { title: 'Sobretaxa fixa (~R$ 165)', cls: 'b-fix165' },
+  fix165: { title: 'Sobretaxa fixa (TDE)', cls: 'b-fix165' },
   min: { title: 'Acima do esperado', cls: 'b-min' },
   dev: { title: 'Com devolução', cls: 'b-dev' },
   flag: { title: '⚠️ Sem devolução — investigar', cls: 'b-flag' },
@@ -9000,7 +9048,7 @@ function renderSubPanels() {
 
 const statusMeta = {
   ok: { cls: 'b-ok', label: 'Conforme' },
-  fix165: { cls: 'b-fix165', label: 'Sobretaxa R$165' },
+  fix165: { cls: 'b-fix165', label: 'Sobretaxa TDE' },
   min: { cls: 'b-min', label: 'Acima do esperado' },
   dev: { cls: 'b-dev', label: 'Com devolução' },
   flag: { cls: 'b-flag', label: '⚠️ Investigar' },
@@ -12532,6 +12580,50 @@ window.FretesDebug = {
     } else console.debug('[Fretes] invalid CT-e excl OK');
   } catch (err) {
     console.warn('[Fretes] invalid CT-e excl checks threw', err);
+  }
+})();
+
+(function _debugTarifaNov2026() {
+  try {
+    const esp = cteEsperado(1000);
+    const minNov = 186 * CTE_TAX_GROSSUP;
+    const tdeNov = 300 * CTE_TAX_GROSSUP;
+    const tdeOut = 165 * CTE_TAX_GROSSUP;
+    const recNov = buildNfRecord({
+      nf: 'TEST-MIN-NOV', valorNF: 1000, uf: 'SP', mesKey: '2026-11', temDevolucao: false,
+      ctes: [{ numCte: '90001', pago: minNov, uf: 'SP' }]
+    });
+    const recOut = buildNfRecord({
+      nf: 'TEST-MIN-OUT', valorNF: 1000, uf: 'SP', mesKey: '2026-10', temDevolucao: false,
+      ctes: [{ numCte: '90002', pago: minNov, uf: 'SP' }]
+    });
+    const recTdeNov = buildNfRecord({
+      nf: 'TEST-TDE-NOV', valorNF: 1000, uf: 'SP', mesKey: '2026-11', temDevolucao: false,
+      ctes: [{ numCte: '90003', pago: esp + tdeNov, uf: 'SP' }]
+    });
+    const recTdeOut = buildNfRecord({
+      nf: 'TEST-TDE-OUT', valorNF: 1000, uf: 'SP', mesKey: '2026-10', temDevolucao: false,
+      ctes: [{ numCte: '90004', pago: esp + tdeOut, uf: 'SP' }]
+    });
+    const recBoth = buildNfRecord({
+      nf: 'TEST-MIN-TDE-NOV', valorNF: 1000, uf: 'SP', mesKey: '2026-11', temDevolucao: false,
+      ctes: [{ numCte: '90005', pago: (186 + 300) * CTE_TAX_GROSSUP, uf: 'SP' }]
+    });
+    const recAp = buildNfRecord({
+      nf: 'TEST-MIN-AP', valorNF: 1000, uf: 'AP', mesKey: '2026-11', temDevolucao: false,
+      ctes: [{ numCte: '90006', pago: 450 * CTE_TAX_GROSSUP, uf: 'AP' }]
+    });
+    const ok = recNov.freteMin && recNov.freteMinBase === 186 && !nfSemDecisao(recNov)
+      && !recOut.freteMin && recOut.status === 'min'
+      && recTdeNov.tde && recTdeNov.status === 'ok' && !nfSemDecisao(recTdeNov)
+      && recTdeOut.tde && recTdeOut.status === 'ok'
+      && recBoth.freteMin && recBoth.tde && recBoth.freteMinBase === 186
+      && recAp.freteMin && recAp.freteMinBase === 450 && recAp.freteMinUf === 'AP'
+      && fteTdeDe('2026-10') === 165 && fteTdeDe('2026-11') === 300;
+    if (!ok) console.warn('[Fretes] tarifa nov/2026 checks failed', { recNov, recOut, recTdeNov, recTdeOut, recBoth, recAp });
+    else console.debug('[Fretes] tarifa nov/2026 OK');
+  } catch (err) {
+    console.warn('[Fretes] tarifa nov/2026 checks threw', err);
   }
 })();
 
