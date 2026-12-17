@@ -1,5 +1,5 @@
-// fretes.js v1.8.153 — devoluções e reentregas por justificar só enquanto a culpa está em aberto
-const FRETES_JS_VERSION = '1.8.153';
+// fretes.js v1.8.155 — Excel Unilog inclui o TDE que não foi cobrado
+const FRETES_JS_VERSION = '1.8.155';
 /**
  * Bump when a stored quinzenal pack needs a one-time repair on load (persisted as pack.cleanup.version).
  * v2: period of every stored file re-derived from its own Dt CTE / Data coleta (backup slot per version first).
@@ -6932,6 +6932,79 @@ function exportQzDupWorkbook() {
   fteToast(`${rows.length} CT-e exportados (faturados em 2 quinzenas).`);
 }
 
+function sheetOrHeaders(rows, headers) {
+  return rows.length ? XLSX.utils.json_to_sheet(rows) : XLSX.utils.aoa_to_sheet([headers]);
+}
+
+/** Um ficheiro para a Unilog: 2 quinzenas, devoluções e reentregas por aprovar, e TDE que não foi cobrado. */
+function unilogPackRows() {
+  const nota = (nf) => String((getNfResp(nf) || {}).nota || '').replace(/\s+/g, ' ').trim();
+  const dev = (currentNFs || [])
+    .filter(x => nfIsDevolucaoLista(x) && culpaRespOf(x) === 'Unilog')
+    .sort((a, b) => num(b.diff) - num(a.diff));
+  const reent = (currentNFs || [])
+    .filter(x => nfIsReentrega(x) && culpaRespOf(x) === 'Unilog')
+    .sort((a, b) => reentregaPagoOf(b) - reentregaPagoOf(a));
+  const devHeaders = ['Nota Fiscal', 'Cliente', 'Data NF', 'Transportador', 'Nº CT-e', 'Tipo operação', 'Valor a reembolsar', 'Nota'];
+  const reHeaders = ['Nota Fiscal', 'Cliente', 'Data NF', 'Transportador', 'Nº CT-e a 3%', 'Valor a aprovar', 'Nota'];
+  const dupHeaders = ['Nota Fiscal', 'Cliente', 'Nº CT-e', 'Data CT-e', '1ª quinzena', 'Ficheiro 1ª', 'Valor 1ª', 'Repetido em', 'Ficheiro repetido', 'Valor repetido (a reclamar)', 'Estado NF'];
+  const tdeHeaders = ['Nota Fiscal', 'Cliente', 'Data NF', 'Pago', 'Esperado', 'Por cobrar'];
+  const tdeRows = valoresPorCobrarUnilog().map(r => ({
+    'Nota Fiscal': r.nf,
+    'Cliente': r.cliente || '',
+    'Data NF': fmtDate(r.dt),
+    'Pago': num(r.pago),
+    'Esperado': num(r.esperado),
+    'Por cobrar': num(r.valor)
+  }));
+  const devRows = dev.map(x => {
+    const marked = billedCtesOf(x).filter(c => c.devolucao);
+    const lines = marked.length ? marked : billedCtesOf(x);
+    return {
+      'Nota Fiscal': x.nf,
+      'Cliente': x.cliente || '',
+      'Data NF': fmtDate(x.dtNF),
+      'Transportador': x.transportador || '',
+      'Nº CT-e': lines.map(c => c.numCte).filter(Boolean).join(', '),
+      'Tipo operação': lines.map(c => c.tipoOp).filter(Boolean).join(', '),
+      'Valor a reembolsar': num(x.diff),
+      'Nota': nota(x.nf)
+    };
+  });
+  const reRows = reent.map(x => {
+    const lines = reentregaCtesOf(x);
+    return {
+      'Nota Fiscal': x.nf,
+      'Cliente': x.cliente || '',
+      'Data NF': fmtDate(x.dtNF),
+      'Transportador': x.transportador || '',
+      'Nº CT-e a 3%': lines.map(c => c.numCte).filter(Boolean).join(', '),
+      'Valor a aprovar': reentregaPagoOf(x),
+      'Nota': nota(x.nf)
+    };
+  });
+  return {
+    devRows, reRows, tdeRows, dupRows: qzDupExportRows(qzDupRows()),
+    devHeaders, reHeaders, tdeHeaders, dupHeaders
+  };
+}
+
+function exportUnilogPackWorkbook() {
+  const pack = unilogPackRows();
+  if (!pack.devRows.length && !pack.reRows.length && !pack.dupRows.length && !pack.tdeRows.length) {
+    fteToast('Nada para enviar à Unilog.');
+    return;
+  }
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, sheetOrHeaders(pack.dupRows, pack.dupHeaders), 'CT-e 2 quinzenas');
+  XLSX.utils.book_append_sheet(wb, sheetOrHeaders(pack.devRows, pack.devHeaders), 'Devoluções por aprovar');
+  XLSX.utils.book_append_sheet(wb, sheetOrHeaders(pack.reRows, pack.reHeaders), 'Reentregas por aprovar');
+  XLSX.utils.book_append_sheet(wb, sheetOrHeaders(pack.tdeRows, pack.tdeHeaders), 'Por cobrar Unilog');
+  downloadWorkbook(wb, `Para_Unilog_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  const tdeSum = pack.tdeRows.reduce((s, r) => s + num(r['Por cobrar']), 0);
+  fteToast(`Excel para a Unilog: ${pack.dupRows.length} CT-e em 2 quinzenas, ${pack.devRows.length} devoluções, ${pack.reRows.length} reentregas, ${pack.tdeRows.length} por cobrar (${fmtMoney(tdeSum)}).`);
+}
+
 function overchargeNFs(list = currentNFs) {
   return (list || []).filter(nfIsOverchargeSuspect);
 }
@@ -11731,6 +11804,7 @@ function initFretes() {
   $('exportB2bMissingCteBtn')?.addEventListener('click', () => exportB2bMissingCte());
   $('exportB2bMismatchBtn')?.addEventListener('click', () => exportB2bMismatchWorkbook());
   $('exportQzDupBtn')?.addEventListener('click', () => exportQzDupWorkbook());
+  $('exportUnilogPackBtn')?.addEventListener('click', () => exportUnilogPackWorkbook());
   $('exportOverchargeBtn')?.addEventListener('click', () => exportOverchargeWorkbook());
   $('exportDevExpBtn')?.addEventListener('click', () => exportDevExplainWorkbook());
   $('exportUnilogClaimBtn')?.addEventListener('click', () => exportUnilogClaimWorkbook());
