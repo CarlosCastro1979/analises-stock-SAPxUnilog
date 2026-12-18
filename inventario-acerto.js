@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  const INVENTARIO_ACERTO_JS_VERSION = '1.2.17';
+  const INVENTARIO_ACERTO_JS_VERSION = '1.2.18';
   const INVENTARIO_ACERTO_DEPOTS = ['8', '99', '11', '22', '44'];
   const INVENTARIO_ACERTO_SHEETS = { 8: '0008', 99: '0099', 11: '0011', 22: '0022', 44: '0044' };
   const IA_SLOTS = {
@@ -21,6 +21,7 @@
     fis: [],
     sapDepois: [],
     names: { sap: '', wms: '', pos: '', depois: '' },
+    wmsFmt: '',
     fiDropped: 0,
     exclDropped: 0,
     loaded: false
@@ -66,14 +67,49 @@
     return XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '' });
   }
 
+  function iaFindZionSheet(wb) {
+    return (wb.SheetNames || []).find(function (n) {
+      return String(n || '').trim().toLowerCase() === IA_ZION_SHEET.toLowerCase();
+    }) || '';
+  }
+
   function iaZionRows(buf) {
     if (typeof XLSX === 'undefined') throw new Error('XLSX não carregado');
     const wb = XLSX.read(buf, { type: 'array' });
-    const name = (wb.SheetNames || []).find(function (n) {
-      return String(n || '').trim().toLowerCase() === IA_ZION_SHEET.toLowerCase();
-    });
+    const name = iaFindZionSheet(wb);
     if (!name) throw new Error('O pós-inventário tem de ter a aba «' + IA_ZION_SHEET + '». As outras abas não são lidas.');
     return XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '' });
+  }
+
+  /** Zion: CLAPRO / CODPRO / QTETOTAL (mesmo layout do pós-inventário). */
+  function iaLooksLikeZionRaw(raw) {
+    const sample = (raw || []).find(function (r) { return r && typeof r === 'object'; });
+    if (!sample) return false;
+    const keys = Object.keys(sample).map(function (k) { return String(k).trim().toUpperCase(); });
+    const has = function (name) { return keys.indexOf(name) >= 0; };
+    return has('CLAPRO') && has('CODPRO') && (has('QTETOTAL') || has('QTEPRO') || has('QTDE'));
+  }
+
+  /**
+   * WMS início: aceita ocupação Unilog (stocks) OU o mesmo Excel Zion do pós-inventário.
+   * Preferência: aba «Exportação Zion WMS» se existir; senão detecta colunas Zion na 1ª aba; senão ocupação.
+   */
+  function iaParseWmsInicio(buf) {
+    if (typeof XLSX === 'undefined') throw new Error('XLSX não carregado');
+    const wb = XLSX.read(buf, { type: 'array' });
+    const zionName = iaFindZionSheet(wb);
+    if (zionName) {
+      const z = iaNormZion(XLSX.utils.sheet_to_json(wb.Sheets[zionName], { defval: '' }));
+      return { rows: z, fmt: 'zion', label: 'Zion (' + IA_ZION_SHEET + ')' };
+    }
+    const first = wb.SheetNames[0];
+    const raw = XLSX.utils.sheet_to_json(wb.Sheets[first], { defval: '' });
+    if (iaLooksLikeZionRaw(raw)) {
+      const z = iaNormZion(raw);
+      return { rows: z, fmt: 'zion', label: 'Zion (1ª aba)' };
+    }
+    const occ = iaNormWms(raw);
+    return { rows: occ, fmt: 'ocupacao', label: 'ocupação Unilog' };
   }
 
   function iaNormSap(raw) {
@@ -862,10 +898,12 @@
             toast('SAP início: ' + IA.sap.length + ' linhas nos 5 depósitos', 'success');
           }
         } else if (kind === 'wms') {
-          IA.wms = iaNormWms(iaSheetRows(buf));
+          const parsed = iaParseWmsInicio(buf);
+          IA.wms = parsed.rows;
+          IA.wmsFmt = parsed.label || parsed.fmt || '';
           IA.names.wms = name;
           iaSave(IA_SLOTS.wms, name, buf);
-          toast('WMS início: ' + IA.wms.length + ' linhas (classe FI fora)', 'success');
+          toast('WMS início: ' + IA.wms.length + ' linhas · ' + IA.wmsFmt + ' (FI fora)', 'success');
         } else if (kind === 'pos') {
           const z = iaNormZion(iaZionRows(buf));
           IA.fiDropped = z._fiDropped || 0;
@@ -931,7 +969,7 @@
       el.innerHTML = '✓ ' + name + ' <span style="color:var(--muted)">(' + n + ' linhas' + (extra ? ' · ' + extra : '') + ')</span>';
     }
     setFn('ivdSapFn', IA.names.sap, IA.sap.length, iaDepotBreakdown(IA.sap));
-    setFn('ivdWmsFn', IA.names.wms, IA.wms.length, iaDepotBreakdown(IA.wms));
+    setFn('ivdWmsFn', IA.names.wms, IA.wms.length, [IA.wmsFmt, iaDepotBreakdown(IA.wms)].filter(Boolean).join(' · '));
     setFn('ivdPosFn', IA.names.pos, IA.fis.length, iaDepotBreakdown(IA.fis));
     setFn('irvSapFn', IA.names.depois, IA.sapDepois.length, iaDepotBreakdown(IA.sapDepois));
     const fi = document.getElementById('ivdFiNote');
@@ -966,6 +1004,7 @@
     IA.fis = [];
     IA.sapDepois = [];
     IA.names = { sap: '', wms: '', pos: '', depois: '' };
+    IA.wmsFmt = '';
     IA.fiDropped = 0;
     IA.exclDropped = 0;
     IA.loaded = false;
@@ -984,7 +1023,12 @@
         apply(buf, rec.file_name || '');
       }
       take(IA_SLOTS.sap, function (buf, name) { IA.sap = iaNormSap(iaSheetRows(buf)); IA.names.sap = name; });
-      take(IA_SLOTS.wms, function (buf, name) { IA.wms = iaNormWms(iaSheetRows(buf)); IA.names.wms = name; });
+      take(IA_SLOTS.wms, function (buf, name) {
+        const parsed = iaParseWmsInicio(buf);
+        IA.wms = parsed.rows;
+        IA.wmsFmt = parsed.label || parsed.fmt || '';
+        IA.names.wms = name;
+      });
       take(IA_SLOTS.pos, function (buf, name) {
         const z = iaNormZion(iaZionRows(buf));
         IA.fiDropped = z._fiDropped || 0;
