@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  const INVENTARIO_ACERTO_JS_VERSION = '1.2.18';
+  const INVENTARIO_ACERTO_JS_VERSION = '1.2.20';
   const INVENTARIO_ACERTO_DEPOTS = ['8', '99', '11', '22', '44'];
   const INVENTARIO_ACERTO_SHEETS = { 8: '0008', 99: '0099', 11: '0011', 22: '0022', 44: '0044' };
   const IA_SLOTS = {
@@ -13,6 +13,24 @@
     pos: 'inv_pos_zion',
     depois: 'inv_sap_depois'
   };
+  const IA_CATALOG_SLOT = 'inv_catalog';
+  const IA_MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+  const IA_CLASS_NAMES = {
+    '00': '00 — Disponível',
+    '07': '07 — B2C',
+    '96': '96 — Quarentena',
+    '104': '104 — Vencidos',
+    'A1': 'A1 — Avaria',
+    'A2': 'A2 — Avaria',
+    'SI': 'SI — Sobra de inventário',
+    'FI': 'FI — Falta de inventário'
+  };
+  const BOOKS = { forCompany: '', items: [], activeId: '', ready: false };
+  let _iaBoot = null;
+  let _iaMetaTimer = null;
+  let _iaSavedTimer = null;
+  let _iaDraftTimer = null;
+  let _iaListOpen = false;
   const IA_ZION_SHEET = 'Exportação Zion WMS';
 
   const IA = {
@@ -30,7 +48,7 @@
   const drills = { ia: null, irsf: null, irwf: null, irsw: null, irv: null };
   const treeOpen = {};
   function iaTree(prefix) {
-    if (!treeOpen[prefix]) treeOpen[prefix] = { cat: {}, sub: {}, dep: {}, depCat: {}, depSub: {} };
+    if (!treeOpen[prefix]) treeOpen[prefix] = { cat: {}, sub: {}, dep: {}, depCat: {}, depSub: {}, cls: {}, clsCat: {}, clsSub: {} };
     return treeOpen[prefix];
   }
 
@@ -188,10 +206,15 @@
       if (!m[k]) {
         m[k] = {
           depot: r.depot, EAN_norm: r.EAN_norm, lote: r.lote || '', qt: 0,
-          desc: r.desc || '', material: r.material || '', preco: 0, subgru: r.subgru || '', umb: r.umb || 'UN'
+          desc: r.desc || '', material: r.material || '', preco: 0, subgru: r.subgru || '', umb: r.umb || 'UN',
+          byClass: {}
         };
       }
       m[k].qt += Number(r.qt) || 0;
+      if (r.classe) {
+        if (!m[k].byClass) m[k].byClass = {};
+        m[k].byClass[r.classe] = (m[k].byClass[r.classe] || 0) + (Number(r.qt) || 0);
+      }
       if (r.desc && !m[k].desc) m[k].desc = r.desc;
       if (r.material) m[k].material = r.material;
       if (r.preco > 0 && !(m[k].preco > 0)) m[k].preco = r.preco;
@@ -266,12 +289,22 @@
         preco: preco,
         valor: diff * preco,
         umb: (f && f.umb) || 'UN',
+        byClassFis: (f && f.byClass) ? f.byClass : {},
+        byClassWms: (w && w.byClass) ? w.byClass : {},
         _semMaterial: semMat,
         _excluded: false,
         _estado: qtFis > 0 && qtSap === 0 ? 'Só físico' : qtSap > 0 && qtFis === 0 ? 'Só SAP' : 'Diverg.'
       });
     });
     IA.exclDropped = excl;
+    return out;
+  }
+
+  function iaMergeClass(dst, src) {
+    const out = dst || {};
+    Object.keys(src || {}).forEach(function (k) {
+      out[k] = (out[k] || 0) + (Number(src[k]) || 0);
+    });
     return out;
   }
 
@@ -297,6 +330,8 @@
           preco: Number(r.preco) || 0,
           valor: 0,
           umb: r.umb || 'UN',
+          byClassFis: {},
+          byClassWms: {},
           _semMaterial: !!r._semMaterial,
           _excluded: !!r._excluded,
           _estado: r._estado || ''
@@ -308,6 +343,8 @@
       g.qt_fis += Number(r.qt_fis) || 0;
       g.diff += Number(r.diff) || 0;
       g.valor += Number(r.valor) || 0;
+      g.byClassFis = iaMergeClass(g.byClassFis, r.byClassFis);
+      g.byClassWms = iaMergeClass(g.byClassWms, r.byClassWms);
       if (r.material) { g.material = r.material; g._semMaterial = false; }
       if (r.desc && !g.desc) g.desc = r.desc;
       if (r.preco > 0 && !(g.preco > 0)) g.preco = r.preco;
@@ -429,6 +466,7 @@
   }
 
   function iaMissingMsg(mode) {
+    if (!iaBook()) return 'Em Dados inventário, abre um inventário já gravado ou cria um novo. Cada mês fica guardado à parte.';
     if (mode === 'validar') return 'Carrega o SAP de depois do lançamento. O físico tem de estar em Dados do inventário.';
     if (mode === 'wmsfis') return 'Carrega o WMS início e o pós-inventário em Dados do inventário.';
     if (mode === 'sapwms') return 'Carrega o SAP início e o WMS início em Dados do inventário.';
@@ -654,6 +692,168 @@
     body.innerHTML = html.join('');
   }
 
+  function iaClassLabel(cl) {
+    if (!cl) return 'Sem classe Unilog';
+    return IA_CLASS_NAMES[cl] || ('Cl. ' + cl);
+  }
+
+  function iaClassRow(r, classe, diff) {
+    const valor = Math.abs(r.diff) > 0.0005 ? (Number(r.valor) || 0) * (diff / r.diff) : 0;
+    return {
+      classe: classe,
+      classeLabel: iaClassLabel(classe),
+      cat: r.cat,
+      subcat: r.subcat,
+      material: r.material,
+      EAN_norm: r.EAN_norm,
+      desc: r.desc,
+      diff: diff,
+      valor: valor
+    };
+  }
+
+  /** Reparte a diferença do depósito pelas classes Unilog. O total fica igual à visão por depósito. */
+  function iaExpandClasses(rows, mode) {
+    const out = [];
+    let split = false;
+    (rows || []).forEach(function (r) {
+      if (mode === 'wmsfis') {
+        const w = r.byClassWms || {};
+        const f = r.byClassFis || {};
+        const keys = Object.keys(Object.assign({}, w, f));
+        let usedW = 0;
+        let usedF = 0;
+        keys.forEach(function (cl) {
+          const dw = Number(w[cl]) || 0;
+          const df = Number(f[cl]) || 0;
+          usedW += dw;
+          usedF += df;
+          const diff = dw - df;
+          if (Math.abs(diff) < 0.0005) return;
+          out.push(iaClassRow(r, cl, diff));
+        });
+        if (keys.length > 1) split = true;
+        const rest = ((Number(r.qt_wms) || 0) - usedW) - ((Number(r.qt_fis) || 0) - usedF);
+        if (Math.abs(rest) >= 0.0005) out.push(iaClassRow(r, '', rest));
+        return;
+      }
+      const src = mode === 'sapwms' ? (r.byClassWms || {}) : (r.byClassFis || {});
+      const keys = Object.keys(src).filter(function (k) { return Math.abs(src[k]) > 0.0005; });
+      const total = keys.reduce(function (s, k) { return s + src[k]; }, 0);
+      if (!keys.length || Math.abs(total) < 0.0005) {
+        out.push(iaClassRow(r, '', r.diff));
+        return;
+      }
+      if (keys.length > 1) split = true;
+      let assigned = 0;
+      keys.forEach(function (k, i) {
+        const diff = i === keys.length - 1 ? (r.diff - assigned) : (r.diff * (src[k] / total));
+        assigned += diff;
+        if (Math.abs(diff) < 0.0005) return;
+        out.push(iaClassRow(r, k, diff));
+      });
+    });
+    return { rows: out, split: split };
+  }
+
+  function iaBuildClassTree(rows) {
+    const classes = {};
+    rows.forEach(function (r) {
+      const cl = r.classeLabel || 'Sem classe Unilog';
+      const c = r.cat || 'Sem categoria';
+      const s = r.subcat || '—';
+      const sk = iaSkuKey(r);
+      if (!classes[cl]) classes[cl] = Object.assign(iaAggBlank(), { classe: cl, cats: {} });
+      iaAggAdd(classes[cl], r);
+      if (!classes[cl].cats[c]) classes[cl].cats[c] = Object.assign(iaAggBlank(), { cat: c, subs: {} });
+      iaAggAdd(classes[cl].cats[c], r);
+      if (!classes[cl].cats[c].subs[s]) classes[cl].cats[c].subs[s] = Object.assign(iaAggBlank(), { subcat: s, skus: {} });
+      iaAggAdd(classes[cl].cats[c].subs[s], r);
+      if (!classes[cl].cats[c].subs[s].skus[sk]) {
+        classes[cl].cats[c].subs[s].skus[sk] = Object.assign(iaAggBlank(), {
+          material: r.material || '', EAN_norm: r.EAN_norm || '', desc: r.desc || '', label: iaSkuLabel(r)
+        });
+      }
+      iaAggAdd(classes[cl].cats[c].subs[s].skus[sk], r);
+    });
+    return Object.values(classes).sort(function (a, b) { return Math.abs(b.valor) - Math.abs(a.valor); });
+  }
+
+  function iaRenderClassTree(prefix, rows, mode) {
+    const wrap = document.getElementById(prefix + 'ClsWrap');
+    const body = document.getElementById(prefix + 'ClsBody');
+    const head = document.getElementById(prefix + 'ClsHead');
+    const note = document.getElementById(prefix + 'ClsNote');
+    if (!body || !wrap) return;
+    const expanded = iaExpandClasses(rows, mode);
+    const tree = iaBuildClassTree(expanded.rows);
+    if (!tree.length) {
+      body.innerHTML = '';
+      wrap.style.display = 'none';
+      return;
+    }
+    wrap.style.display = '';
+    if (note) {
+      note.textContent = expanded.split
+        ? 'O mesmo artigo em várias classes do depósito reparte a diferença pela quantidade de cada classe. O total é o mesmo da visão por depósito.'
+        : 'Total igual à visão por depósito. A Unilog lê o stock por classe, não por depósito SAP.';
+    }
+    const st = iaTree(prefix);
+    if (head) {
+      head.innerHTML = '<tr><th>Classe / Categoria / Subcategoria / SKU</th>' +
+        iaThVar(mode, 'Var QTD') +
+        iaThVar(mode, 'Var valor') +
+        '</tr>';
+    }
+    const html = [];
+    const tot = { qty: 0, valor: 0 };
+    tree.forEach(function (d) {
+      tot.qty += d.qty;
+      tot.valor += d.valor;
+    });
+    tree.forEach(function (d) {
+      const openD = !!st.cls[d.classe];
+      html.push('<tr class="ia-tree-cat">' +
+        '<td>' + iaToggleBtn(openD, 'iaTreeToggle(\'' + prefix + '\',\'cls\',\'' + encodeURIComponent(d.classe) + '\')') +
+        ' <button type="button" class="ia-tree-lbl" onclick="iaTreeToggle(\'' + prefix + '\',\'cls\',\'' + encodeURIComponent(d.classe) + '\')">' + d.classe + '</button></td>' +
+        '<td class="num">' + iaDiffCell(d.qty, mode, 'qty') + '</td>' +
+        '<td class="num">' + iaDiffCell(d.valor, mode, 'val') + '</td>' +
+        '</tr>');
+      if (!openD) return;
+      Object.values(d.cats).sort(function (a, b) { return Math.abs(b.valor) - Math.abs(a.valor); }).forEach(function (c) {
+        const ck = d.classe + '|' + c.cat;
+        const openC = !!st.clsCat[ck];
+        html.push('<tr class="ia-tree-sub">' +
+          '<td style="padding-left:28px">' + iaToggleBtn(openC, 'iaTreeToggle(\'' + prefix + '\',\'clsCat\',\'' + encodeURIComponent(ck) + '\')') +
+          ' <button type="button" class="ia-tree-lbl" onclick="iaTreeToggle(\'' + prefix + '\',\'clsCat\',\'' + encodeURIComponent(ck) + '\')">' + (c.cat || '—') + '</button></td>' +
+          '<td class="num">' + iaDiffCell(c.qty, mode, 'qty') + '</td>' +
+          '<td class="num">' + iaDiffCell(c.valor, mode, 'val') + '</td>' +
+          '</tr>');
+        if (!openC) return;
+        Object.values(c.subs).sort(function (a, b) { return Math.abs(b.valor) - Math.abs(a.valor); }).forEach(function (s) {
+          const sk = ck + '|' + s.subcat;
+          const openS = !!st.clsSub[sk];
+          html.push('<tr class="ia-tree-sub">' +
+            '<td style="padding-left:48px">' + iaToggleBtn(openS, 'iaTreeToggle(\'' + prefix + '\',\'clsSub\',\'' + encodeURIComponent(sk) + '\')') +
+            ' <button type="button" class="ia-tree-lbl" onclick="iaTreeToggle(\'' + prefix + '\',\'clsSub\',\'' + encodeURIComponent(sk) + '\')">' + (s.subcat || '—') + '</button></td>' +
+            '<td class="num">' + iaDiffCell(s.qty, mode, 'qty') + '</td>' +
+            '<td class="num">' + iaDiffCell(s.valor, mode, 'val') + '</td>' +
+            '</tr>');
+          if (!openS) return;
+          Object.values(s.skus).sort(function (a, b) { return Math.abs(b.valor) - Math.abs(a.valor); }).forEach(function (sku) {
+            html.push('<tr class="ia-tree-sku">' +
+              '<td style="padding-left:72px;font-family:var(--mono);font-size:11px">' + sku.label + '</td>' +
+              '<td class="num">' + iaDiffCell(sku.qty, mode, 'qty') + '</td>' +
+              '<td class="num">' + iaDiffCell(sku.valor, mode, 'val') + '</td>' +
+              '</tr>');
+          });
+        });
+      });
+    });
+    html.push(iaTotalRow('Total', tot.qty, tot.valor, mode));
+    body.innerHTML = html.join('');
+  }
+
   function iaRenderTop20(prefix, rows, mode) {
     const wrap = document.getElementById(prefix + 'TopWrap');
     const body = document.getElementById(prefix + 'TopBody');
@@ -712,6 +912,7 @@
   function iaRenderSummary(prefix, rows, mode) {
     iaRenderCatTree(prefix, rows, mode);
     iaRenderDepTree(prefix, rows, mode);
+    iaRenderClassTree(prefix, rows, mode);
     iaRenderTop20(prefix, rows, mode);
   }
 
@@ -775,6 +976,7 @@
       if (empty) empty.style.display = 'block';
       if (wrap) wrap.style.display = 'none';
       if (msg) msg.textContent = iaMissingMsg(cfg.mode);
+      iaPaintBookLine(prefix);
       return;
     }
     const all = iaAggregateBySku(iaJoin(cfg.mode));
@@ -783,6 +985,7 @@
     if (banner) banner.style.display = 'none';
     iaPaintDataWarn(prefix);
     iaKpis(prefix, rows, cfg.mode);
+    iaPaintBookLine(prefix);
     iaRenderSummary(prefix, rows, cfg.mode);
     iaRenderTable(prefix, rows, cfg.cols);
     if (prefix === 'ia') {
@@ -891,7 +1094,7 @@
     if (kind === 'sap') {
           IA.sap = iaNormSap(iaSheetRows(buf));
           IA.names.sap = name;
-          iaSave(IA_SLOTS.sap, name, buf);
+          iaSave('sap', name, buf);
           if (IA.sap.length < 50) {
             toast('SAP início: só ' + IA.sap.length + ' linhas — parece extract parcial. Sem stock SAP o físico fica todo «Sem cód. SAP». Carrega o extract completo.', 'error');
           } else {
@@ -902,19 +1105,19 @@
           IA.wms = parsed.rows;
           IA.wmsFmt = parsed.label || parsed.fmt || '';
           IA.names.wms = name;
-          iaSave(IA_SLOTS.wms, name, buf);
+          iaSave('wms', name, buf);
           toast('WMS início: ' + IA.wms.length + ' linhas · ' + IA.wmsFmt + ' (FI fora)', 'success');
         } else if (kind === 'pos') {
           const z = iaNormZion(iaZionRows(buf));
           IA.fiDropped = z._fiDropped || 0;
           IA.fis = z;
           IA.names.pos = name;
-          iaSave(IA_SLOTS.pos, name, buf);
+          iaSave('pos', name, buf);
           toast('Pós-inventário: ' + IA.fis.length + ' linhas físicas · ' + IA.fiDropped + ' FI ignoradas', 'success');
         } else if (kind === 'depois') {
           IA.sapDepois = iaNormSap(iaSheetRows(buf));
           IA.names.depois = name;
-          iaSave(IA_SLOTS.depois, name, buf);
+          iaSave('depois', name, buf);
           toast('SAP depois do lançamento: ' + IA.sapDepois.length + ' linhas. Os resumos do inventário não foram alterados.', 'success');
           iaRender('irv');
         }
@@ -930,6 +1133,11 @@
   function iaReadFile(inp, kind) {
     const f = inp && inp.files && inp.files[0];
     if (!f) return;
+    if (!iaBook()) {
+      toast('Abre ou cria um inventário antes de carregar ficheiros. Assim o mês anterior não é substituído.', 'error');
+      inp.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = function (e) {
       try { iaIngest(kind, e.target.result, f.name); }
@@ -938,10 +1146,19 @@
     reader.readAsArrayBuffer(f);
   }
 
-  function iaSave(slot, name, buf) {
-    if (typeof upsertExcelBinary !== 'function') return;
-    upsertExcelBinary(slot, name, buf).catch(function (e) {
+  function iaSave(kind, name, buf) {
+    const book = iaBook();
+    if (!book || typeof upsertExcelBinary !== 'function') return;
+    const slot = iaSlotsFor(book)[kind];
+    if (!slot) return;
+    upsertExcelBinary(slot, name, buf).then(function () {
+      if (!book.files) book.files = { sap: '', wms: '', pos: '', depois: '' };
+      book.files[kind] = name || '';
+      book.updatedAt = new Date().toISOString();
+      return iaSaveCatalog();
+    }).catch(function (e) {
       console.warn('[inv] gravar', slot, e);
+      toast('Não consegui gravar o ficheiro neste inventário: ' + (e && e.message || e), 'error');
     });
   }
 
@@ -1011,36 +1228,351 @@
     iaPaintNames();
   }
 
-  async function iaLoadSaved() {
-    if (IA.loaded || typeof fetchExcelFiles !== 'function' || typeof base64ToArrayBuffer !== 'function') return;
-    IA.loaded = true;
-    try {
-      const map = await fetchExcelFiles([IA_SLOTS.sap, IA_SLOTS.wms, IA_SLOTS.pos, IA_SLOTS.depois]);
-      function take(slot, apply) {
-        const rec = map[slot];
-        if (!rec || !rec.file_data) return;
-        const buf = base64ToArrayBuffer(rec.file_data);
-        apply(buf, rec.file_name || '');
+  function iaCompany() {
+    return typeof company !== 'undefined' && company ? company : 'DFB';
+  }
+  function iaBook() {
+    return BOOKS.items.find(function (b) { return b.id === BOOKS.activeId; }) || null;
+  }
+  function iaSlotsFor(book) {
+    if (!book) return null;
+    if (book.legacy) return IA_SLOTS;
+    return {
+      sap: 'inv_' + book.id + '_sap',
+      wms: 'inv_' + book.id + '_wms',
+      pos: 'inv_' + book.id + '_pos',
+      depois: 'inv_' + book.id + '_depois'
+    };
+  }
+  function iaNewId() {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+  function iaCloudErr(e) {
+    const msg = String(e && e.message || e || '');
+    if (/failed to fetch|network|offline|load failed/i.test(msg)) {
+      return 'A nuvem não está a responder. Espera o ponto verde ao lado do logo e tenta outra vez.';
+    }
+    return 'Não consegui gravar o inventário: ' + msg;
+  }
+  function iaEsc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  }
+  function iaPeriodo(book) {
+    const m = Number(book && book.month);
+    const y = Number(book && book.year);
+    if (!m || !y) return 'período por definir';
+    return (IA_MESES[m - 1] || '') + ' ' + y;
+  }
+  function iaFilesLbl(book) {
+    const f = (book && book.files) || {};
+    const bits = [];
+    if (f.sap) bits.push('SAP');
+    if (f.wms) bits.push('WMS');
+    if (f.pos) bits.push('Pós');
+    if (f.depois) bits.push('SAP depois');
+    return bits.length ? bits.join(' · ') : 'sem ficheiros';
+  }
+  function iaCatalogPayload() {
+    return {
+      activeId: BOOKS.activeId || '',
+      items: BOOKS.items.map(function (b) {
+        const f = b.files || {};
+        return {
+          id: b.id, title: b.title || '', month: Number(b.month) || 0, year: Number(b.year) || 0,
+          legacy: !!b.legacy, createdAt: b.createdAt || '', updatedAt: b.updatedAt || '',
+          files: { sap: f.sap || '', wms: f.wms || '', pos: f.pos || '', depois: f.depois || '' }
+        };
+      })
+    };
+  }
+  async function iaSaveCatalog() {
+    if (typeof upsertExcelBinary !== 'function') return;
+    const json = JSON.stringify(iaCatalogPayload());
+    await upsertExcelBinary(IA_CATALOG_SLOT, 'inventarios.json', new TextEncoder().encode(json).buffer);
+  }
+  async function iaDeleteSlot(slot) {
+    if (typeof db === 'undefined' || !db) return;
+    const { error } = await db.from('logistica_excel_files').delete().eq('company', iaCompany()).eq('slot', slot);
+    if (error) throw error;
+  }
+  function iaFillMonthYear(monthId, yearId, month, year) {
+    const ms = document.getElementById(monthId);
+    const ys = document.getElementById(yearId);
+    if (ms && !ms.options.length) {
+      IA_MESES.forEach(function (name, i) {
+        const o = document.createElement('option');
+        o.value = String(i + 1);
+        o.textContent = name;
+        ms.appendChild(o);
+      });
+    }
+    if (ys && !ys.options.length) {
+      const nowY = new Date().getFullYear();
+      for (let y = nowY + 1; y >= nowY - 3; y--) {
+        const o = document.createElement('option');
+        o.value = String(y);
+        o.textContent = String(y);
+        ys.appendChild(o);
       }
-      take(IA_SLOTS.sap, function (buf, name) { IA.sap = iaNormSap(iaSheetRows(buf)); IA.names.sap = name; });
-      take(IA_SLOTS.wms, function (buf, name) {
+    }
+    if (ms && month) ms.value = String(month);
+    if (ys && year) ys.value = String(year);
+  }
+  function iaPaintBookLine(prefix) {
+    const el = document.getElementById(prefix + 'BookLine');
+    if (!el) return;
+    const b = iaBook();
+    el.textContent = b ? (b.title || 'Sem título') + ' · ' + iaPeriodo(b) : '';
+  }
+  function iaPaintList() {
+    const body = document.getElementById('ivdListBody');
+    const empty = document.getElementById('ivdListEmpty');
+    const table = document.getElementById('ivdListTable');
+    if (!body) return;
+    const items = BOOKS.items.slice().sort(function (a, b) {
+      return (Number(b.year) - Number(a.year)) || (Number(b.month) - Number(a.month)) || String(a.title).localeCompare(String(b.title), 'pt');
+    });
+    if (!items.length) {
+      body.innerHTML = '';
+      if (empty) empty.style.display = '';
+      if (table) table.style.display = 'none';
+      return;
+    }
+    if (empty) empty.style.display = 'none';
+    if (table) table.style.display = '';
+    body.innerHTML = items.map(function (b) {
+      const open = b.id === BOOKS.activeId;
+      const periodo = (b.year ? String(b.year) : '0000') + '-' + String(b.month || 0).padStart(2, '0') + ' · ' + iaPeriodo(b);
+      return '<tr>' +
+        '<td>' + iaEsc(b.title || 'Sem título') + (open ? ' <span class="badge binfo">aberto</span>' : '') + '</td>' +
+        '<td>' + iaEsc(periodo) + '</td>' +
+        '<td>' + iaEsc(iaFilesLbl(b)) + '</td>' +
+        '<td class="no-sort"><button type="button" class="btn bg bs" onclick="iaOpenBook(\'' + iaEsc(b.id) + '\')">' + (open ? 'Aberto' : 'Abrir') + '</button> ' +
+        '<button type="button" class="btn bg bs" style="color:var(--red);border-color:#fecaca" onclick="iaDeleteBook(\'' + iaEsc(b.id) + '\')">Eliminar</button></td>' +
+        '</tr>';
+    }).join('');
+    if (typeof enableTableSort === 'function') enableTableSort('ivdListTable');
+  }
+  function iaPaintGate() {
+    iaFillMonthYear('ivdNewMonth', 'ivdNewYear');
+    iaFillMonthYear('ivdMonth', 'ivdYear');
+    const book = iaBook();
+    const work = document.getElementById('ivdWork');
+    const pick = document.getElementById('ivdPick');
+    const list = document.getElementById('ivdListWrap');
+    if (work) work.style.display = book ? '' : 'none';
+    if (pick) pick.style.display = book ? 'none' : '';
+    if (list) list.style.display = (_iaListOpen || !book) ? '' : 'none';
+    if (book && work && work.dataset.book !== book.id) {
+      work.dataset.book = book.id;
+      const title = document.getElementById('ivdTitle');
+      if (title) title.value = book.title || '';
+      iaFillMonthYear('ivdMonth', 'ivdYear', book.month || new Date().getMonth() + 1, book.year || new Date().getFullYear());
+    }
+    if (!book && work) work.dataset.book = '';
+    iaPaintList();
+    ['ia', 'irsf', 'irwf', 'irsw', 'irv'].forEach(iaPaintBookLine);
+  }
+  async function iaLoadCatalog() {
+    if (typeof fetchExcelFileMeta !== 'function' || typeof fetchExcelFiles !== 'function' || typeof base64ToArrayBuffer !== 'function') return;
+    const legacySlots = [IA_SLOTS.sap, IA_SLOTS.wms, IA_SLOTS.pos, IA_SLOTS.depois];
+    const meta = await fetchExcelFileMeta([IA_CATALOG_SLOT].concat(legacySlots));
+    if (meta[IA_CATALOG_SLOT] && meta[IA_CATALOG_SLOT].file_name) {
+      const full = await fetchExcelFiles([IA_CATALOG_SLOT]);
+      const rec = full[IA_CATALOG_SLOT];
+      if (rec && rec.file_data) {
+        const parsed = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(base64ToArrayBuffer(rec.file_data))));
+        BOOKS.items = (parsed && parsed.items) || [];
+        BOOKS.activeId = BOOKS.items.some(function (b) { return b.id === parsed.activeId; }) ? parsed.activeId : '';
+        return;
+      }
+    }
+    const anyLegacy = legacySlots.some(function (s) { return meta[s] && meta[s].file_name; });
+    if (anyLegacy) {
+      const now = new Date();
+      BOOKS.items = [{
+        id: 'legado',
+        title: 'Inventário já gravado',
+        month: now.getMonth() + 1,
+        year: now.getFullYear(),
+        legacy: true,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        files: {
+          sap: (meta[IA_SLOTS.sap] && meta[IA_SLOTS.sap].file_name) || '',
+          wms: (meta[IA_SLOTS.wms] && meta[IA_SLOTS.wms].file_name) || '',
+          pos: (meta[IA_SLOTS.pos] && meta[IA_SLOTS.pos].file_name) || '',
+          depois: (meta[IA_SLOTS.depois] && meta[IA_SLOTS.depois].file_name) || ''
+        }
+      }];
+      BOOKS.activeId = '';
+      await iaSaveCatalog();
+      return;
+    }
+    BOOKS.items = [];
+    BOOKS.activeId = '';
+  }
+  async function iaLoadActiveFiles() {
+    const book = iaBook();
+    if (!book) return;
+    if (IA.loaded && IA.bookKey === book.id) return;
+    const slots = iaSlotsFor(book);
+    const map = await fetchExcelFiles([slots.sap, slots.wms, slots.pos, slots.depois]);
+    iaClearMemory();
+    function take(slot, apply) {
+      const rec = map[slot];
+      if (!rec || !rec.file_data) return;
+      apply(base64ToArrayBuffer(rec.file_data), rec.file_name || '');
+    }
+    try {
+      take(slots.sap, function (buf, name) { IA.sap = iaNormSap(iaSheetRows(buf)); IA.names.sap = name; });
+      take(slots.wms, function (buf, name) {
         const parsed = iaParseWmsInicio(buf);
         IA.wms = parsed.rows;
         IA.wmsFmt = parsed.label || parsed.fmt || '';
         IA.names.wms = name;
       });
-      take(IA_SLOTS.pos, function (buf, name) {
+      take(slots.pos, function (buf, name) {
         const z = iaNormZion(iaZionRows(buf));
         IA.fiDropped = z._fiDropped || 0;
         IA.fis = z;
         IA.names.pos = name;
       });
-      take(IA_SLOTS.depois, function (buf, name) { IA.sapDepois = iaNormSap(iaSheetRows(buf)); IA.names.depois = name; });
-      iaPaintNames();
+      take(slots.depois, function (buf, name) { IA.sapDepois = iaNormSap(iaSheetRows(buf)); IA.names.depois = name; });
     } catch (e) {
-      console.warn('[inv] carregar guardado', e);
       IA.loaded = false;
+      IA.bookKey = '';
+      throw e;
     }
+    IA.bookKey = book.id;
+    IA.loaded = true;
+    iaPaintNames();
+  }
+  async function iaBoot() {
+    BOOKS.forCompany = iaCompany();
+    await iaLoadCatalog();
+    BOOKS.ready = true;
+    if (BOOKS.activeId) await iaLoadActiveFiles();
+    iaPaintGate();
+    iaPaintNames();
+  }
+  async function iaLoadSaved() {
+    if (BOOKS.forCompany && BOOKS.forCompany !== iaCompany()) {
+      BOOKS.items = [];
+      BOOKS.activeId = '';
+      BOOKS.ready = false;
+      _iaBoot = null;
+      iaClearMemory();
+    }
+    if (!_iaBoot) {
+      _iaBoot = iaBoot().catch(function (e) {
+        console.warn('[inv] boot', e);
+        _iaBoot = null;
+        BOOKS.ready = false;
+        toast('Não consegui ler os inventários gravados: ' + (e && e.message || e), 'error');
+      });
+    }
+    await _iaBoot;
+    iaPaintGate();
+  }
+  function iaRefreshViews() {
+    ['ia', 'irsf', 'irwf', 'irsw', 'irv'].forEach(function (p) { iaRender(p); });
+  }
+  async function iaCreateFromForm() {
+    const title = String((document.getElementById('ivdNewTitle') || {}).value || '').trim();
+    const month = Number((document.getElementById('ivdNewMonth') || {}).value);
+    const year = Number((document.getElementById('ivdNewYear') || {}).value);
+    if (!title) { toast('Escreve o título do inventário', 'error'); return; }
+    if (!month || !year) { toast('Escolhe o mês e o ano', 'error'); return; }
+    if (typeof waitForDb === 'function') {
+      const dbOk = await waitForDb(8000);
+      if (!dbOk) {
+        toast('A nuvem não está a responder. Espera o ponto verde ao lado do logo e cria outra vez.', 'error');
+        return;
+      }
+    }
+    const now = new Date().toISOString();
+    const book = {
+      id: iaNewId(), title: title, month: month, year: year, legacy: false,
+      createdAt: now, updatedAt: now, files: { sap: '', wms: '', pos: '', depois: '' }
+    };
+    const prevId = BOOKS.activeId;
+    BOOKS.items.push(book);
+    BOOKS.activeId = book.id;
+    iaClearMemory();
+    IA.loaded = true;
+    IA.bookKey = book.id;
+    try { await iaSaveCatalog(); }
+    catch (e) {
+      BOOKS.items.pop();
+      BOOKS.activeId = prevId;
+      IA.loaded = false;
+      IA.bookKey = '';
+      toast(iaCloudErr(e), 'error');
+      if (prevId) {
+        try { await iaLoadActiveFiles(); } catch (err) { console.warn('[inv] reabrir', err); }
+      }
+      iaPaintGate();
+      return;
+    }
+    const form = document.getElementById('ivdNew');
+    if (form) form.style.display = 'none';
+    const titleEl = document.getElementById('ivdNewTitle');
+    if (titleEl) titleEl.value = '';
+    try { sessionStorage.removeItem('iaNewDraft'); } catch (e) { /* ignore */ }
+    const work = document.getElementById('ivdWork');
+    if (work) work.dataset.book = '';
+    _iaListOpen = true;
+    iaPaintGate();
+    iaPaintNames();
+    iaRefreshViews();
+    toast('Inventário criado. Os anteriores continuam gravados.', 'success');
+  }
+  async function iaOpenBook(id) {
+    const book = BOOKS.items.find(function (b) { return b.id === id; });
+    if (!book) return;
+    BOOKS.activeId = id;
+    const work = document.getElementById('ivdWork');
+    if (work) work.dataset.book = '';
+    IA.loaded = false;
+    IA.bookKey = '';
+    try {
+      await iaSaveCatalog();
+      await iaLoadActiveFiles();
+    } catch (e) {
+      toast('Não consegui abrir o inventário: ' + (e && e.message || e), 'error');
+      return;
+    }
+    iaPaintGate();
+    iaPaintNames();
+    iaRefreshViews();
+  }
+  async function iaDeleteBook(id) {
+    const book = BOOKS.items.find(function (b) { return b.id === id; });
+    if (!book) return;
+    const label = (book.title || 'Sem título') + ' · ' + iaPeriodo(book);
+    if (!confirm('Tens a certeza que queres eliminar o inventário «' + label + '»?\n\nOs ficheiros deste inventário são apagados e não dá para recuperar.')) return;
+    try {
+      const slots = iaSlotsFor(book);
+      await Promise.all(Object.keys(slots).map(function (k) { return iaDeleteSlot(slots[k]); }));
+    } catch (e) {
+      toast('Não consegui eliminar os ficheiros: ' + (e && e.message || e), 'error');
+      return;
+    }
+    BOOKS.items = BOOKS.items.filter(function (b) { return b.id !== id; });
+    if (BOOKS.activeId === id) {
+      BOOKS.activeId = '';
+      iaClearMemory();
+      const work = document.getElementById('ivdWork');
+      if (work) work.dataset.book = '';
+    }
+    try { await iaSaveCatalog(); }
+    catch (e) { toast('O inventário saiu da lista, mas o índice não gravou: ' + (e && e.message || e), 'error'); }
+    _iaListOpen = true;
+    iaPaintGate();
+    iaPaintNames();
+    iaRefreshViews();
+    toast('Inventário eliminado', 'success');
   }
 
   function iaShowDfb(ids) {
@@ -1060,8 +1592,8 @@
     ];
     specs.forEach(function (s) {
       const host = document.getElementById(s.id);
-      if (!host || host.dataset.mounted) return;
-      host.dataset.mounted = '1';
+      if (!host || host.dataset.mounted === INVENTARIO_ACERTO_JS_VERSION) return;
+      host.dataset.mounted = INVENTARIO_ACERTO_JS_VERSION;
       const upload = s.prefix === 'irv'
         ? '<div class="uz" style="margin-bottom:12px" onclick="document.getElementById(\'irvSapFile\').click()"><div style="font-weight:600">SAP depois do lançamento</div><div id="irvSapFn" style="font-family:var(--mono);font-size:11px;color:var(--green);margin-top:6px"></div><input type="file" id="irvSapFile" accept=".xlsx,.xls" style="display:none" onchange="iaLoadFile(this,\'depois\')"></div><p id="irvZero" style="display:none;color:var(--green);font-weight:600">Ficou igual ao físico.</p>'
         : '';
@@ -1071,6 +1603,7 @@
         '<div class="ch"><div class="ct">' + s.title + '</div>' +
         '<button class="btn bp bs" type="button" onclick="' + s.excel + '">⬇ Excel</button></div>' +
         '<p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">' + s.blurb + '</p>' +
+        '<p id="' + s.prefix + 'BookLine" style="font-size:12px;color:var(--text2);margin:0 0 10px;font-weight:600"></p>' +
         upload +
         '<div id="' + s.prefix + 'DataWarn" class="banner" style="display:none;margin-bottom:12px"></div>' +
         '<div class="tb"><input class="inp is" id="' + s.prefix + 'Srch" placeholder="Material, EAN, descrição ou categoria…" oninput="iaRender(\'' + s.prefix + '\')">' +
@@ -1084,6 +1617,10 @@
         '<div class="ia-sum-block" id="' + s.prefix + 'DepWrap" style="display:none">' +
         '<div class="section-title" style="margin:14px 0 6px">Por depósito</div>' +
         '<div class="tw2"><table id="' + s.prefix + 'Dep" class="ia-tree-tbl"><thead id="' + s.prefix + 'DepHead"></thead><tbody id="' + s.prefix + 'DepBody"></tbody></table></div></div>' +
+        '<div class="ia-sum-block" id="' + s.prefix + 'ClsWrap" style="display:none">' +
+        '<div class="section-title" style="margin:14px 0 6px">Por classe — visão Unilog</div>' +
+        '<p id="' + s.prefix + 'ClsNote" style="font-size:11px;color:var(--muted);margin:0 0 6px"></p>' +
+        '<div class="tw2"><table id="' + s.prefix + 'Cls" class="ia-tree-tbl"><thead id="' + s.prefix + 'ClsHead"></thead><tbody id="' + s.prefix + 'ClsBody"></tbody></table></div></div>' +
         '<div class="ia-sum-block" id="' + s.prefix + 'TopWrap" style="display:none">' +
         '<div class="section-title" style="margin:14px 0 6px">Top 20 artigos — diferença global (todos os depósitos)</div>' +
         '<div class="tw2"><table id="' + s.prefix + 'Top"><thead><tr><th class="num">#</th><th>Material</th><th>EAN</th><th>Descrição</th><th class="num">Var QTD</th><th class="num">Var valor</th></tr></thead><tbody id="' + s.prefix + 'TopBody"></tbody></table></div></div>' +
@@ -1174,6 +1711,74 @@
     return { sap: IA.sap.length, wms: IA.wms.length, fis: IA.fis.length, fi: IA.fiDropped, depois: IA.sapDepois.length };
   };
   global.iaClearMemory = iaClearMemory;
+  global.iaShowNewForm = function () {
+    const box = document.getElementById('ivdNew');
+    if (box) box.style.display = '';
+    iaFillMonthYear('ivdNewMonth', 'ivdNewYear');
+    let draft = null;
+    try { draft = JSON.parse(sessionStorage.getItem('iaNewDraft') || 'null'); } catch (e) { draft = null; }
+    const title = document.getElementById('ivdNewTitle');
+    const ms = document.getElementById('ivdNewMonth');
+    const ys = document.getElementById('ivdNewYear');
+    if (title && draft && draft.title && !title.value) title.value = draft.title;
+    if (ms) ms.value = String((draft && draft.month) || (new Date().getMonth() + 1));
+    if (ys) ys.value = String((draft && draft.year) || new Date().getFullYear());
+    if (title) title.focus();
+  };
+  global.iaHideNewForm = function () {
+    const box = document.getElementById('ivdNew');
+    if (box) box.style.display = 'none';
+  };
+  global.iaShowList = function () {
+    _iaListOpen = true;
+    iaPaintGate();
+    const el = document.getElementById('ivdListWrap');
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  };
+  global.iaCreateFromForm = iaCreateFromForm;
+  global.iaOpenBook = function (id) { iaOpenBook(id); };
+  global.iaDeleteBook = function (id) { iaDeleteBook(id); };
+  global.iaDeleteOpen = function () {
+    if (!BOOKS.activeId) { toast('Não há inventário aberto', 'info'); return; }
+    iaDeleteBook(BOOKS.activeId);
+  };
+  global.iaOnMetaInput = function () {
+    const book = iaBook();
+    if (!book) return;
+    clearTimeout(_iaMetaTimer);
+    _iaMetaTimer = setTimeout(function () {
+      const title = String((document.getElementById('ivdTitle') || {}).value || '').trim();
+      const month = Number((document.getElementById('ivdMonth') || {}).value);
+      const year = Number((document.getElementById('ivdYear') || {}).value);
+      if (title) book.title = title;
+      if (month) book.month = month;
+      if (year) book.year = year;
+      book.updatedAt = new Date().toISOString();
+      iaSaveCatalog().then(function () {
+        const el = document.getElementById('ivdSaved');
+        if (el) {
+          el.textContent = 'Guardado';
+          clearTimeout(_iaSavedTimer);
+          _iaSavedTimer = setTimeout(function () { if (el.textContent === 'Guardado') el.textContent = ''; }, 1800);
+        }
+        iaPaintList();
+      }).catch(function (e) {
+        toast(iaCloudErr(e), 'error');
+      });
+    }, 1000);
+  };
+  global.iaNewDraftInput = function () {
+    clearTimeout(_iaDraftTimer);
+    _iaDraftTimer = setTimeout(function () {
+      try {
+        sessionStorage.setItem('iaNewDraft', JSON.stringify({
+          title: (document.getElementById('ivdNewTitle') || {}).value || '',
+          month: (document.getElementById('ivdNewMonth') || {}).value || '',
+          year: (document.getElementById('ivdNewYear') || {}).value || ''
+        }));
+      } catch (e) { /* ignore */ }
+    }, 800);
+  };
   global.renderInventarioAcertoSemFiPage = function () {};
   global.exportInventarioAcertoSemFiXlsx = function () { toast('A classe FI já fica fora do Acerto Inventário.', 'info'); };
 })(typeof window !== 'undefined' ? window : globalThis);
