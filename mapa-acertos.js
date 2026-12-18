@@ -1,7 +1,7 @@
 /* Mapa Acertos — doc. acerto sem valor (redistribuição EAN neto zero; cx→0044 só se ainda fora) */
 (function (global) {
   'use strict';
-  const MAPA_ACERTOS_JS_VERSION = '1.0.20';
+  const MAPA_ACERTOS_JS_VERSION = '1.0.21';
   /** Gray fill style ids (cols A–O) injected for inventário «criar em SAP» rows. */
   let _maGrayStyles = null;
   /** @deprecated test filter removed — full SAP-stock scope. Kept empty for old callers. */
@@ -903,7 +903,9 @@
     const xfsM = stylesXml.match(/<cellXfs count="(\d+)">([\s\S]*?)<\/cellXfs>/);
     if (!xfsM) return { xml: stylesXml, map: null };
     const xfList = [];
-    const reXf = /<xf\b[^/]*\/>|<xf\b[\s\S]*?<\/xf>/g;
+    // Self-closing <xf .../> only. [^/]* would stop at <alignment .../> and drop </xf>,
+    // which makes Excel discard the whole stylesheet (ficheiro sem formatação).
+    const reXf = /<xf\b[^>]*\/>|<xf\b[\s\S]*?<\/xf>/g;
     let m;
     while ((m = reXf.exec(xfsM[2]))) xfList.push(m[0]);
     const map = {};
