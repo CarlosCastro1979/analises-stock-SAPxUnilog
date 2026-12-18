@@ -79,6 +79,19 @@ header{background:var(--navy);border-bottom:none;padding:0 24px;display:flex;ali
 .kpi-clk .kv.clk-num{text-decoration:underline;text-underline-offset:2px;}
 .flt-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;margin-bottom:12px;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;font-size:12px;color:var(--text2);}
 .flt-banner strong{color:var(--text);}
+.ia-th-sub{font-size:10px;font-weight:500;color:var(--muted);text-transform:none;letter-spacing:0;margin-top:2px;}
+.ia-diff-cell{display:flex;flex-direction:column;align-items:flex-end;gap:2px;line-height:1.25;}
+.ia-diff-num{font-family:var(--mono);font-size:13px;}
+.ia-diff-hint{font-size:10px;color:var(--muted);font-weight:500;max-width:220px;text-align:right;}
+.ia-tree-tog,.ia-tree-lbl{background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;cursor:pointer;}
+.ia-tree-tog{width:18px;display:inline-block;color:var(--muted);font-size:11px;}
+.ia-tree-lbl{font-weight:600;text-align:left;}
+.ia-tree-lbl:hover{color:var(--red);text-decoration:underline;}
+.ia-tree-tbl td{vertical-align:top;}
+.ia-tree-sku td{font-weight:400;color:var(--text2);}
+.ia-sum-block{margin-bottom:8px;}
+.ia-tree-total td{background:#f1f5f9;border-top:2px solid var(--border2);font-weight:700;}
+.ia-tree-total .num{font-family:var(--mono);}
 
 /* BUTTONS */
 .btn{display:inline-flex;align-items:center;gap:6px;padding:8px 16px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;border:none;transition:all .15s;font-family:var(--sans);}
@@ -583,7 +596,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.169 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.170 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -597,6 +610,7 @@ select.cad-inp{cursor:pointer;}
 <div class="nav">
   <div class="nt active" data-page="upload">📁 Dados</div>
   <div class="nt" data-page="recon">⚖️ Conciliação</div>
+  <div class="nt" data-page="inventario" id="navInventario">📦 Gestão Inventários</div>
   <div class="nt" data-page="alertas">🚨 Alertas Ação urgente<span id="alertBadge" class="bc" style="display:none"></span></div>
   <div class="nt" data-page="cadastro">🗂️ Cadastro</div>
   <div class="nt" data-page="occupation">📦 Ocupação</div>
@@ -654,10 +668,6 @@ select.cad-inp{cursor:pointer;}
   <div class="its" id="reconIts">
     <div class="it active" onclick="reconTab('lote',this)">Por Lote</div>
     <div class="it" onclick="reconTab('ean',this)">Por EAN <span id="reconEanBadge" style="display:none;background:var(--red);color:#fff;border-radius:10px;padding:0 6px;font-size:10px;margin-left:4px"></span></div>
-    <div class="it" onclick="reconTab('acerto',this)">Emitir doc acerto sem valor</div>
-    <div class="it" id="it-inventario-acerto" onclick="reconTab('inventario',this)">Acerto Inventário</div>
-    <div class="it" id="it-inventario-acerto-sem-fi" onclick="reconTab('inventarioSemFi',this)">Acerto Inv sem FI</div>
-    <div class="it" id="it-limpeza-deposito" onclick="reconTab('limpeza',this)">Limpeza de Depósito</div>
     <div class="it" id="it-insumos" onclick="reconTab('insumos',this)">Insumos</div>
   </div>
 
@@ -772,205 +782,6 @@ select.cad-inp{cursor:pointer;}
   </div>
   </div><!-- /recon-ean -->
 
-  <!-- SUB: ACERTO SEM VALOR -->
-  <div id="recon-acerto" style="display:none">
-  <div id="maQbNote" class="banner" style="display:none">Acerto sem valor disponível apenas para <strong>DFB</strong> (depósitos 0008, 0099, 0011, 0022, 0044).</div>
-  <div id="maMain" class="card">
-    <div class="ch">
-      <div class="ct">Emitir doc acerto sem valor <span class="badge binfo" title="Todos os artigos com stock SAP">todos os artigos</span></div>
-      <button class="btn bp bs" onclick="typeof exportMapaAcertosXlsx==='function'?exportMapaAcertosXlsx():toast('Módulo Mapa Acertos a carregar — aguarde ou recarregue','error')">⬇ Emitir Excel</button>
-    </div>
-    <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
-      Transferências <strong>SAP</strong> entre depósitos (e lotes) do mesmo <strong>EAN</strong> para aproximar o stock SAP do <strong>físico desejado</strong> — <strong>sem alterar a quantidade total SAP</strong> desse EAN (Σ subir = Σ descer; Σ SAP depois = Σ SAP antes).
-      <strong>Físico</strong> = Unilog/WMS quando existe; <strong>Contabilístico</strong> = SAP.
-      Só propõe linhas em que SAP ≠ físico por depósito. Se já estiver alinhado (ex. tremoços no 0099 = WMS, ou caixas já no <strong>0044</strong>), <strong>não aparece</strong>.
-      Caixas de papelão (sem WMS): físico desejado = dep. <strong>0044</strong> — só move se ainda houver SAP noutro depósito.
-      Sobra SAP sem falta WMS noutro dep. <strong>não</strong> é despejada para 0044 (fica para Acerto Inventário).
-      Excel: <strong>Contabilístico</strong> = SAP actual · <strong>Física</strong> = alvo pós-acerto · <strong>Subir / Descer</strong> · Contabilístico + Subir − Descer = Física · K = Física × preço SAP.
-      Ficheiro <code>acerto_sem_valor_AAAA-MM-DD.xlsx</code> · depósitos 0008/0099/0011/0022/0044.
-    </p>
-    <div class="tb">
-      <div class="ms-wrap" id="ms-maCat" data-placeholder="Categorias" data-onchange="renderMapaAcertosPage"><div class="ms-btn" onclick="msTogOpen('maCat')"><span class="ms-btn-lbl">Todas as categorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('maCat',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('maCat')">Todas</button><button onclick="msClrAll('maCat')">Limpar</button></div><div class="ms-list"></div></div></div>
-      <div class="ms-wrap" id="ms-maSub" data-placeholder="Subcategorias" data-onchange="renderMapaAcertosPage"><div class="ms-btn" onclick="msTogOpen('maSub')"><span class="ms-btn-lbl">Todas as subcategorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('maSub',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('maSub')">Todas</button><button onclick="msClrAll('maSub')">Limpar</button></div><div class="ms-list"></div></div></div>
-    </div>
-    <div class="kr" id="maKpis"></div>
-    <div class="tw2" id="maTableWrap" style="display:none">
-      <table id="maTable">
-        <thead><tr>
-          <th onclick="doSort('ma','depotSheet')">Depósito</th>
-          <th onclick="doSort('ma','material')">Cód. SAP</th>
-          <th onclick="doSort('ma','EAN_norm')">EAN</th>
-          <th onclick="doSort('ma','desc')">Descrição</th>
-          <th onclick="doSort('ma','lote')">Lote</th>
-          <th class="num" onclick="doSort('ma','qt_sap_after')" title="Alvo pós-acerto ≈ Unilog (= Existência Física no Excel)">Física (alvo)</th>
-          <th class="num" onclick="doSort('ma','qt_sap')" title="SAP actual (= Inventário Contabilístico no Excel)">Contabilístico (SAP)</th>
-          <th class="num" onclick="doSort('ma','subir')">Subir</th>
-          <th class="num" onclick="doSort('ma','descer')">Descer</th>
-          <th onclick="doSort('ma','adj')">Acção</th>
-        </tr></thead>
-        <tbody id="maBody"></tbody>
-      </table>
-    </div>
-    <div id="maEmpty" class="empty" style="display:none"><div class="empty-i">📑</div><div id="maEmptyMsg">Carrega SAP + Unilog e processa</div></div>
-  </div>
-  </div><!-- /recon-acerto -->
-
-  <!-- SUB: ACERTO INVENTÁRIO -->
-  <div id="recon-inventario" style="display:none">
-  <div id="iaQbNote" class="banner" style="display:none">Doc. de acerto de inventário disponível apenas para <strong>DFB</strong> (depósitos 0008, 0099, 0011, 0022, 0044).</div>
-  <div id="iaMain">
-    <div class="card">
-      <div class="ch">
-        <div class="ct">Acerto Inventário — SAP = WMS 100%</div>
-        <button class="btn bp bs" onclick="typeof exportInventarioAcertoXlsx==='function'?exportInventarioAcertoXlsx():toast('Módulo Acerto Inventário a carregar — aguarde ou recarregue','error')">⬇ Exportar Excel PT</button>
-      </div>
-      <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
-        Objectivo: pôr o <strong>SAP 100% igual ao Unilog (WMS)</strong> — inclui <strong>todas as classes</strong>, inclusive <strong>FI</strong> (falta de inventário) no dep. 0044.
-        Δ qty = Unilog − SAP (+ sobe SAP, − desce SAP). Excluídos do acerto: <strong>máquinas / equip. profissionais</strong> (e caixas de papelão).
-        Linhas <strong>só no WMS sem código SAP</strong> aparecem na tabela (diagnóstico) mas <strong>não vão para o Excel</strong> — é preciso material no SAP.
-        Excel no <strong>mesmo template</strong> (<code>mapa_acertos_template.xlsx</code>): folhas 0008 / 0099 / 0011 / 0022 / 0044 — I Física = Unilog, J Contabilístico = SAP.
-        Com filtros activos, o Excel exporta <strong>só os produtos filtrados</strong>.
-      </p>
-      <div class="tb">
-        <input class="inp is" id="iaSrch" placeholder="Material, EAN, lote ou descrição…" oninput="typeof renderInventarioAcertoPage==='function'&&renderInventarioAcertoPage()">
-        <div class="ms-wrap" id="ms-iaCat" data-placeholder="Categorias" data-onchange="renderInventarioAcertoPage"><div class="ms-btn" onclick="msTogOpen('iaCat')"><span class="ms-btn-lbl">Todas as categorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('iaCat',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('iaCat')">Todas</button><button onclick="msClrAll('iaCat')">Limpar</button></div><div class="ms-list"></div></div></div>
-        <div class="ms-wrap" id="ms-iaSub" data-placeholder="Subcategorias" data-onchange="renderInventarioAcertoPage"><div class="ms-btn" onclick="msTogOpen('iaSub')"><span class="ms-btn-lbl">Todas as subcategorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('iaSub',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('iaSub')">Todas</button><button onclick="msClrAll('iaSub')">Limpar</button></div><div class="ms-list"></div></div></div>
-      </div>
-      <div id="iaFilterBanner" class="flt-banner" style="display:none">
-        Filtro activo: <strong id="iaFilterLbl"></strong>
-        <button type="button" class="btn bg bs" onclick="typeof iaClearDrill==='function'&&iaClearDrill()">Limpar filtro</button>
-      </div>
-      <p id="iaDepotCounts" style="font-size:11px;color:var(--muted);margin-bottom:14px;font-family:var(--mono)"></p>
-      <div class="kr" id="iaKpis"></div>
-      <div class="tw2" id="iaTableWrap" style="display:none">
-        <table id="iaTable">
-          <thead><tr>
-            <th onclick="doSort('ia','depotSheet')">Depósito</th>
-            <th onclick="doSort('ia','cat')">Categoria</th>
-            <th onclick="doSort('ia','subcat')">Subcategoria</th>
-            <th onclick="doSort('ia','material')">Material</th>
-            <th onclick="doSort('ia','EAN_norm')">EAN</th>
-            <th onclick="doSort('ia','desc')">Descrição</th>
-            <th onclick="doSort('ia','lote')">Lote</th>
-            <th class="num" onclick="doSort('ia','qt_sap')">SAP</th>
-            <th class="num" onclick="doSort('ia','qt_wms')">Unilog</th>
-            <th class="num" onclick="doSort('ia','diff')">Δ qty</th>
-            <th class="num" onclick="doSort('ia','valor')">Valor acerto</th>
-            <th onclick="doSort('ia','_dir')">Direcção</th>
-            <th onclick="doSort('ia','_estado')">Estado</th>
-          </tr></thead>
-          <tbody id="iaBody"></tbody>
-        </table>
-      </div>
-      <div id="iaEmpty" class="empty"><div class="empty-i">📑</div><div id="iaEmptyMsg">Carrega SAP e Unilog e processa — ou sem diferenças nos 5 depósitos</div></div>
-    </div>
-  </div>
-  </div><!-- /recon-inventario -->
-
-  <!-- SUB: ACERTO INVENTÁRIO SEM FI -->
-  <div id="recon-inventario-sem-fi" style="display:none">
-  <div id="iasQbNote" class="banner" style="display:none">Doc. de acerto de inventário disponível apenas para <strong>DFB</strong> (depósitos 0008, 0099, 0011, 0022, 0044).</div>
-  <div id="iasMain">
-    <div class="card">
-      <div class="ch">
-        <div class="ct">Acerto Inv sem FI — SAP = WMS sem FI</div>
-        <button class="btn bp bs" onclick="typeof exportInventarioAcertoSemFiXlsx==='function'?exportInventarioAcertoSemFiXlsx():toast('Módulo Acerto Inventário a carregar — aguarde ou recarregue','error')">⬇ Exportar Excel PT</button>
-      </div>
-      <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
-        Mesmo objectivo do <strong>Acerto Inventário</strong> (SAP = WMS), mas o físico Unilog <strong>exclui a classe FI</strong> (falta de inventário) — o resto das classes (A1/A2/SI, etc.) entra no alvo.
-        Excluídos do acerto: <strong>máquinas / equip. profissionais</strong> (e caixas de papelão). Linhas sem código SAP ficam visíveis mas fora do Excel. Template igual (<code>mapa_acertos_template.xlsx</code>).
-        Com filtros activos, o Excel exporta <strong>só os produtos filtrados</strong>.
-      </p>
-      <div class="tb">
-        <input class="inp is" id="iasSrch" placeholder="Material, EAN, lote ou descrição…" oninput="typeof renderInventarioAcertoSemFiPage==='function'&&renderInventarioAcertoSemFiPage()">
-        <div class="ms-wrap" id="ms-iasCat" data-placeholder="Categorias" data-onchange="renderInventarioAcertoSemFiPage"><div class="ms-btn" onclick="msTogOpen('iasCat')"><span class="ms-btn-lbl">Todas as categorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('iasCat',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('iasCat')">Todas</button><button onclick="msClrAll('iasCat')">Limpar</button></div><div class="ms-list"></div></div></div>
-        <div class="ms-wrap" id="ms-iasSub" data-placeholder="Subcategorias" data-onchange="renderInventarioAcertoSemFiPage"><div class="ms-btn" onclick="msTogOpen('iasSub')"><span class="ms-btn-lbl">Todas as subcategorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('iasSub',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('iasSub')">Todas</button><button onclick="msClrAll('iasSub')">Limpar</button></div><div class="ms-list"></div></div></div>
-      </div>
-      <div id="iasFilterBanner" class="flt-banner" style="display:none">
-        Filtro activo: <strong id="iasFilterLbl"></strong>
-        <button type="button" class="btn bg bs" onclick="typeof iasClearDrill==='function'&&iasClearDrill()">Limpar filtro</button>
-      </div>
-      <p id="iasDepotCounts" style="font-size:11px;color:var(--muted);margin-bottom:14px;font-family:var(--mono)"></p>
-      <div class="kr" id="iasKpis"></div>
-      <div class="tw2" id="iasTableWrap" style="display:none">
-        <table id="iasTable">
-          <thead><tr>
-            <th onclick="doSort('ias','depotSheet')">Depósito</th>
-            <th onclick="doSort('ias','cat')">Categoria</th>
-            <th onclick="doSort('ias','subcat')">Subcategoria</th>
-            <th onclick="doSort('ias','material')">Material</th>
-            <th onclick="doSort('ias','EAN_norm')">EAN</th>
-            <th onclick="doSort('ias','desc')">Descrição</th>
-            <th onclick="doSort('ias','lote')">Lote</th>
-            <th class="num" onclick="doSort('ias','qt_sap')">SAP</th>
-            <th class="num" onclick="doSort('ias','qt_wms')">Unilog</th>
-            <th class="num" onclick="doSort('ias','diff')">Δ qty</th>
-            <th class="num" onclick="doSort('ias','valor')">Valor acerto</th>
-            <th onclick="doSort('ias','_dir')">Direcção</th>
-            <th onclick="doSort('ias','_estado')">Estado</th>
-          </tr></thead>
-          <tbody id="iasBody"></tbody>
-        </table>
-      </div>
-      <div id="iasEmpty" class="empty"><div class="empty-i">📑</div><div id="iasEmptyMsg">Carrega SAP e Unilog e processa — ou sem diferenças (já sem FI)</div></div>
-    </div>
-  </div>
-  </div><!-- /recon-inventario-sem-fi -->
-
-  <!-- SUB: LIMPEZA DE DEPÓSITO -->
-  <div id="recon-limpeza" style="display:none">
-  <div class="card">
-    <div class="ch">
-      <div class="ct">Limpeza de Depósito</div>
-      <button class="btn bp bs" id="ldExportBtn" type="button" onclick="typeof ldExportAll==='function'?ldExportAll():toast('Módulo Limpeza de Depósito a carregar — recarrega a página','error')">⬇ Emitir de novo</button>
-    </div>
-    <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
-      Carrega o extract de stock SAP (com <strong>empresa</strong> / centro e <strong>depósito</strong>).
-      O documento de inventário sai logo, no mesmo modelo dos outros: <strong>Existência Física = 0</strong> e <strong>Inventário Contabilístico = stock SAP</strong> (desce a quantidade toda).
-      Se o ficheiro tiver mais do que uma empresa ou depósito, cada par sai num <strong>Excel separado</strong>
-      (<code>limpeza_deposito_EMPRESA_DEPOSITO_AAAA-MM-DD.xlsx</code>).
-    </p>
-    <div class="upload-grid" style="grid-template-columns:1fr;">
-      <div>
-        <div class="sl">Stock SAP do depósito</div>
-        <div class="uz" id="ldZone" onclick="document.getElementById('ldFile').click()" ondragover="event.preventDefault()" ondrop="typeof ldDrop==='function'&&ldDrop(event)">
-          <div style="font-size:26px;margin-bottom:8px">🧹</div>
-          <div style="font-size:13px;font-weight:600;margin-bottom:4px">Clica ou arrasta o Excel de stock</div>
-          <div style="font-size:11px;color:var(--muted)">Centro / Empresa, Depósito, Material, Lote, Quantidade…</div>
-          <div id="ldFn" style="font-family:var(--mono);font-size:11px;color:var(--green);margin-top:8px"></div>
-          <input type="file" id="ldFile" accept=".xlsx,.xls" onchange="typeof ldOnFile==='function'&&ldOnFile(this)">
-        </div>
-      </div>
-    </div>
-    <p id="ldWarn" style="font-size:12px;color:var(--yellow);margin:10px 0 0"></p>
-    <div class="kr" id="ldKpis" style="margin-top:14px"></div>
-    <div class="kr" id="ldGroups"></div>
-    <div id="ldFilterBanner" class="flt-banner" style="display:none">
-      Filtro activo: <strong id="ldFilterLbl"></strong>
-      <button type="button" class="btn bg bs" onclick="typeof ldClearGroup==='function'&&ldClearGroup()">Limpar filtro</button>
-    </div>
-    <p id="ldPreviewNote" style="font-size:11px;color:var(--muted);margin:0 0 8px"></p>
-    <div class="tw2" id="ldTableWrap" style="display:none">
-      <table id="ldTable">
-        <thead><tr>
-          <th onclick="doSort('ld','companyKey')">Empresa</th>
-          <th onclick="doSort('ld','depotSheet')">Depósito</th>
-          <th onclick="doSort('ld','material')">Cód. SAP</th>
-          <th onclick="doSort('ld','ean')">EAN</th>
-          <th onclick="doSort('ld','desc')">Descrição</th>
-          <th onclick="doSort('ld','lote')">Lote</th>
-          <th class="num" onclick="doSort('ld','qty')">Contabilístico</th>
-          <th class="num" onclick="doSort('ld','fisica')">Física</th>
-          <th class="num" onclick="doSort('ld','subir')">Subir</th>
-          <th class="num" onclick="doSort('ld','descer')">Descer</th>
-          <th class="num" onclick="doSort('ld','valor')">Valor acerto</th>
-        </tr></thead>
-        <tbody id="ldBody"></tbody>
-      </table>
-    </div>
-    <div id="ldEmpty" class="empty"><div class="empty-i">🧹</div><div id="ldEmptyMsg">Carrega o extract de stock SAP — o documento sai ao carregar</div></div>
-  </div>
-  </div><!-- /recon-limpeza -->
 
   <!-- SUB: INSUMOS -->
   <div id="recon-insumos" style="display:none">
@@ -1068,6 +879,273 @@ select.cad-inp{cursor:pointer;}
     <div id="insumosPosEmpty" class="empty" style="display:none"><div class="empty-i">📍</div><div>Sem posições — carrega o extract Unilog</div></div>
   </div>
   </div><!-- /recon-insumos -->
+</div>
+
+
+<!-- ══ GESTÃO INVENTÁRIOS ══ -->
+<div class="page" id="page-inventario">
+  <div class="its" id="invIts">
+    <div class="it active" id="it-inv-dados" onclick="reconTab('invdados',this)">Dados inventário</div>
+    <div class="it" id="it-inventario-acerto" onclick="reconTab('inventario',this)">Acerto Inventário</div>
+    <div class="it" id="it-inv-sf" onclick="reconTab('invsapfis',this)">SAP vs Físico</div>
+    <div class="it" id="it-inv-wf" onclick="reconTab('invwmsfis',this)">WMS vs Físico</div>
+    <div class="it" id="it-inv-sw" onclick="reconTab('invsapwms',this)">SAP vs WMS</div>
+    <div class="it" id="it-inv-val" onclick="reconTab('invvalidar',this)">Validar acertos</div>
+    <div class="it" id="it-acerto-sem-valor" onclick="reconTab('acerto',this)">Emitir doc acerto sem valor</div>
+    <div class="it" id="it-limpeza-deposito" onclick="reconTab('limpeza',this)">Limpeza de Depósito</div>
+  </div>
+
+  <!-- SUB: ACERTO SEM VALOR -->
+  <div id="recon-acerto" style="display:none">
+  <div id="maQbNote" class="banner" style="display:none">Acerto sem valor disponível apenas para <strong>DFB</strong> (depósitos 0008, 0099, 0011, 0022, 0044).</div>
+  <div id="maMain" class="card">
+    <div class="ch">
+      <div class="ct">Emitir doc acerto sem valor <span class="badge binfo" title="Todos os artigos com stock SAP">todos os artigos</span></div>
+      <button class="btn bp bs" onclick="typeof exportMapaAcertosXlsx==='function'?exportMapaAcertosXlsx():toast('Módulo Mapa Acertos a carregar — aguarde ou recarregue','error')">⬇ Emitir Excel</button>
+    </div>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
+      Transferências <strong>SAP</strong> entre depósitos (e lotes) do mesmo <strong>EAN</strong> para aproximar o stock SAP do <strong>físico desejado</strong> — <strong>sem alterar a quantidade total SAP</strong> desse EAN (Σ subir = Σ descer; Σ SAP depois = Σ SAP antes).
+      <strong>Físico</strong> = Unilog/WMS quando existe; <strong>Contabilístico</strong> = SAP.
+      Só propõe linhas em que SAP ≠ físico por depósito. Se já estiver alinhado (ex. tremoços no 0099 = WMS, ou caixas já no <strong>0044</strong>), <strong>não aparece</strong>.
+      Caixas de papelão (sem WMS): físico desejado = dep. <strong>0044</strong> — só move se ainda houver SAP noutro depósito.
+      Sobra SAP sem falta WMS noutro dep. <strong>não</strong> é despejada para 0044 (fica para Acerto Inventário).
+      Excel: <strong>Contabilístico</strong> = SAP actual · <strong>Física</strong> = alvo pós-acerto · <strong>Subir / Descer</strong> · Contabilístico + Subir − Descer = Física · K = Física × preço SAP.
+      Ficheiro <code>acerto_sem_valor_AAAA-MM-DD.xlsx</code> · depósitos 0008/0099/0011/0022/0044.
+    </p>
+    <div class="tb">
+      <div class="ms-wrap" id="ms-maCat" data-placeholder="Categorias" data-onchange="renderMapaAcertosPage"><div class="ms-btn" onclick="msTogOpen('maCat')"><span class="ms-btn-lbl">Todas as categorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('maCat',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('maCat')">Todas</button><button onclick="msClrAll('maCat')">Limpar</button></div><div class="ms-list"></div></div></div>
+      <div class="ms-wrap" id="ms-maSub" data-placeholder="Subcategorias" data-onchange="renderMapaAcertosPage"><div class="ms-btn" onclick="msTogOpen('maSub')"><span class="ms-btn-lbl">Todas as subcategorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('maSub',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('maSub')">Todas</button><button onclick="msClrAll('maSub')">Limpar</button></div><div class="ms-list"></div></div></div>
+    </div>
+    <div class="kr" id="maKpis"></div>
+    <div class="tw2" id="maTableWrap" style="display:none">
+      <table id="maTable">
+        <thead><tr>
+          <th onclick="doSort('ma','depotSheet')">Depósito</th>
+          <th onclick="doSort('ma','material')">Cód. SAP</th>
+          <th onclick="doSort('ma','EAN_norm')">EAN</th>
+          <th onclick="doSort('ma','desc')">Descrição</th>
+          <th onclick="doSort('ma','lote')">Lote</th>
+          <th class="num" onclick="doSort('ma','qt_sap_after')" title="Alvo pós-acerto ≈ Unilog (= Existência Física no Excel)">Física (alvo)</th>
+          <th class="num" onclick="doSort('ma','qt_sap')" title="SAP actual (= Inventário Contabilístico no Excel)">Contabilístico (SAP)</th>
+          <th class="num" onclick="doSort('ma','subir')">Subir</th>
+          <th class="num" onclick="doSort('ma','descer')">Descer</th>
+          <th onclick="doSort('ma','adj')">Acção</th>
+        </tr></thead>
+        <tbody id="maBody"></tbody>
+      </table>
+    </div>
+    <div id="maEmpty" class="empty" style="display:none"><div class="empty-i">📑</div><div id="maEmptyMsg">Carrega SAP + Unilog e processa</div></div>
+  </div>
+  </div><!-- /recon-acerto -->
+
+  <!-- SUB: ACERTO INVENTÁRIO -->
+  <div id="recon-inventario" style="display:none">
+  <div id="iaQbNote" class="banner" style="display:none">Doc. de acerto de inventário disponível apenas para <strong>DFB</strong> (depósitos 0008, 0099, 0011, 0022, 0044).</div>
+  <div id="iaMain">
+    <div class="card">
+      <div class="ch">
+        <div class="ct">Acerto Inventário — SAP = WMS 100%</div>
+        <button class="btn bp bs" onclick="typeof exportInventarioAcertoXlsx==='function'?exportInventarioAcertoXlsx():toast('Módulo Acerto Inventário a carregar — aguarde ou recarregue','error')">⬇ Exportar Excel PT</button>
+      </div>
+      <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
+        O alvo é o <strong>físico</strong>: a aba <strong>Exportação Zion WMS</strong> do pós-inventário, <strong>sem a classe FI</strong>.
+        Δ qty = físico − SAP início (+ sobe SAP, − desce SAP). Os ficheiros carregam-se em <strong>Dados inventário</strong> e não mexem no stock da página inicial.
+        Máquinas / equip. profissionais e caixas de papelão ficam fora destes relatórios e do Excel (não estão no SAP de stock). Linhas sem código SAP vêem-se aqui e não saem no ficheiro.
+        O Excel usa o mesmo modelo, com o cabeçalho <strong>Departamento Comercial - GN52 centro DFSP</strong>. Com filtros, exporta só o que está filtrado.
+      </p>
+      <div class="tb">
+        <input class="inp is" id="iaSrch" placeholder="Material, EAN ou descrição…" oninput="typeof renderInventarioAcertoPage==='function'&&renderInventarioAcertoPage()">
+        <div class="ms-wrap" id="ms-iaCat" data-placeholder="Categorias" data-onchange="renderInventarioAcertoPage"><div class="ms-btn" onclick="msTogOpen('iaCat')"><span class="ms-btn-lbl">Todas as categorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('iaCat',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('iaCat')">Todas</button><button onclick="msClrAll('iaCat')">Limpar</button></div><div class="ms-list"></div></div></div>
+        <div class="ms-wrap" id="ms-iaSub" data-placeholder="Subcategorias" data-onchange="renderInventarioAcertoPage"><div class="ms-btn" onclick="msTogOpen('iaSub')"><span class="ms-btn-lbl">Todas as subcategorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('iaSub',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('iaSub')">Todas</button><button onclick="msClrAll('iaSub')">Limpar</button></div><div class="ms-list"></div></div></div>
+      </div>
+      <div id="iaFilterBanner" class="flt-banner" style="display:none">
+        Filtro activo: <strong id="iaFilterLbl"></strong>
+        <button type="button" class="btn bg bs" onclick="typeof iaClearDrill==='function'&&iaClearDrill('ia')">Limpar filtro</button>
+      </div>
+      <p id="iaDepotCounts" style="font-size:11px;color:var(--muted);margin-bottom:14px;font-family:var(--mono)"></p>
+      <div class="kr" id="iaKpis"></div>
+      <div class="ia-sum-block" id="iaSumWrap" style="display:none">
+        <div class="section-title" style="margin:8px 0 6px">Por categoria</div>
+        <div class="tw2"><table id="iaSum" class="ia-tree-tbl"><thead id="iaSumHead"></thead><tbody id="iaSumBody"></tbody></table></div>
+      </div>
+      <div class="ia-sum-block" id="iaDepWrap" style="display:none">
+        <div class="section-title" style="margin:14px 0 6px">Por depósito</div>
+        <div class="tw2"><table id="iaDep" class="ia-tree-tbl"><thead id="iaDepHead"></thead><tbody id="iaDepBody"></tbody></table></div>
+      </div>
+      <div class="ia-sum-block" id="iaTopWrap" style="display:none">
+        <div class="section-title" style="margin:14px 0 6px">Top 20 artigos — diferença global (todos os depósitos)</div>
+        <div class="tw2"><table id="iaTop"><thead><tr>
+          <th class="num">#</th><th>Material</th><th>EAN</th><th>Descrição</th><th class="num">Var QTD</th><th class="num">Var valor</th>
+        </tr></thead><tbody id="iaTopBody"></tbody></table></div>
+      </div>
+      <div class="section-title" style="margin:16px 0 6px">Detalhe</div>
+      <div class="tw2" id="iaTableWrap" style="display:none">
+        <table id="iaTable">
+          <thead><tr>
+            <th onclick="doSort('ia','depotSheet')">Depósito</th>
+            <th onclick="doSort('ia','cat')">Categoria</th>
+            <th onclick="doSort('ia','subcat')">Subcategoria</th>
+            <th onclick="doSort('ia','material')">Material</th>
+            <th onclick="doSort('ia','EAN_norm')">EAN</th>
+            <th onclick="doSort('ia','desc')">Descrição</th>
+            <th class="num">SAP início</th>
+            <th class="num">Físico</th>
+            <th class="num">Δ qty</th>
+            <th class="num">Valor acerto</th>
+          </tr></thead>
+          <tbody id="iaBody"></tbody>
+        </table>
+      </div>
+      <div id="iaEmpty" class="empty"><div class="empty-i">📑</div><div id="iaEmptyMsg">Carrega o SAP início e o pós-inventário em Dados inventário</div></div>
+    </div>
+  </div>
+  </div><!-- /recon-inventario -->
+
+  <!-- SUB: DADOS DO INVENTÁRIO -->
+  <div id="recon-invdados" style="">
+  <div class="card">
+    <div class="ch"><div class="ct">Dados do inventário</div></div>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
+      Estes três ficheiros são só do inventário. Não substituem o SAP nem o Unilog da página inicial.
+      O pós-inventário lê apenas a aba <strong>Exportação Zion WMS</strong>. A classe <strong>FI</strong> é ignorada.
+    </p>
+    <div class="upload-grid">
+      <div>
+        <div class="sl">SAP início</div>
+        <div class="uz" onclick="document.getElementById('ivdSapFile').click()">
+          <div style="font-size:13px;font-weight:600">Extract SAP do início</div>
+          <div id="ivdSapFn" style="font-family:var(--mono);font-size:11px;color:var(--green);margin-top:8px"></div>
+          <input type="file" id="ivdSapFile" accept=".xlsx,.xls" style="display:none" onchange="iaLoadFile(this,'sap')">
+        </div>
+      </div>
+      <div>
+        <div class="sl">WMS início</div>
+        <div class="uz" onclick="document.getElementById('ivdWmsFile').click()">
+          <div style="font-size:13px;font-weight:600">Ocupação Unilog do início</div>
+          <div id="ivdWmsFn" style="font-family:var(--mono);font-size:11px;color:var(--green);margin-top:8px"></div>
+          <input type="file" id="ivdWmsFile" accept=".xlsx,.xls" style="display:none" onchange="iaLoadFile(this,'wms')">
+        </div>
+      </div>
+      <div>
+        <div class="sl">Pós-inventário</div>
+        <div class="uz" onclick="document.getElementById('ivdPosFile').click()">
+          <div style="font-size:13px;font-weight:600">Unilog — aba Exportação Zion WMS</div>
+          <div id="ivdPosFn" style="font-family:var(--mono);font-size:11px;color:var(--green);margin-top:8px"></div>
+          <input type="file" id="ivdPosFile" accept=".xlsx,.xls" style="display:none" onchange="iaLoadFile(this,'pos')">
+        </div>
+      </div>
+    </div>
+    <p id="ivdFiNote" style="font-size:12px;color:var(--muted);margin-top:10px"></p>
+  </div>
+  </div>
+
+  <!-- SUB: RELATÓRIOS + VALIDAÇÃO (markup partilhado gerado abaixo) -->
+  <div id="recon-invsapfis" style="display:none"></div>
+  <div id="recon-invwmsfis" style="display:none"></div>
+  <div id="recon-invsapwms" style="display:none"></div>
+  <div id="recon-invvalidar" style="display:none"></div>
+
+  <!-- SUB: ACERTO INVENTÁRIO SEM FI (retirado — a FI já não entra) -->
+  <div id="recon-inventario-sem-fi" style="display:none">
+  <div id="iasQbNote" class="banner" style="display:none"></div>
+  <div id="iasMain">
+    <div class="card">
+      <div class="ch">
+        <div class="ct">Acerto sem FI</div>
+      </div>
+      <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
+        Esta vista passou para o <strong>Acerto Inventário</strong>. A classe FI fica de fora em todos os relatórios.
+      </p>
+      <div class="tb">
+        <input class="inp is" id="iasSrch" placeholder="Material, EAN, lote ou descrição…" oninput="typeof renderInventarioAcertoSemFiPage==='function'&&renderInventarioAcertoSemFiPage()">
+        <div class="ms-wrap" id="ms-iasCat" data-placeholder="Categorias" data-onchange="renderInventarioAcertoSemFiPage"><div class="ms-btn" onclick="msTogOpen('iasCat')"><span class="ms-btn-lbl">Todas as categorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('iasCat',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('iasCat')">Todas</button><button onclick="msClrAll('iasCat')">Limpar</button></div><div class="ms-list"></div></div></div>
+        <div class="ms-wrap" id="ms-iasSub" data-placeholder="Subcategorias" data-onchange="renderInventarioAcertoSemFiPage"><div class="ms-btn" onclick="msTogOpen('iasSub')"><span class="ms-btn-lbl">Todas as subcategorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('iasSub',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('iasSub')">Todas</button><button onclick="msClrAll('iasSub')">Limpar</button></div><div class="ms-list"></div></div></div>
+      </div>
+      <div id="iasFilterBanner" class="flt-banner" style="display:none">
+        Filtro activo: <strong id="iasFilterLbl"></strong>
+        <button type="button" class="btn bg bs" onclick="typeof iasClearDrill==='function'&&iasClearDrill()">Limpar filtro</button>
+      </div>
+      <p id="iasDepotCounts" style="font-size:11px;color:var(--muted);margin-bottom:14px;font-family:var(--mono)"></p>
+      <div class="kr" id="iasKpis"></div>
+      <div class="tw2" id="iasTableWrap" style="display:none">
+        <table id="iasTable">
+          <thead><tr>
+            <th onclick="doSort('ias','depotSheet')">Depósito</th>
+            <th onclick="doSort('ias','cat')">Categoria</th>
+            <th onclick="doSort('ias','subcat')">Subcategoria</th>
+            <th onclick="doSort('ias','material')">Material</th>
+            <th onclick="doSort('ias','EAN_norm')">EAN</th>
+            <th onclick="doSort('ias','desc')">Descrição</th>
+            <th onclick="doSort('ias','lote')">Lote</th>
+            <th class="num" onclick="doSort('ias','qt_sap')">SAP</th>
+            <th class="num" onclick="doSort('ias','qt_wms')">Unilog</th>
+            <th class="num" onclick="doSort('ias','diff')">Δ qty</th>
+            <th class="num" onclick="doSort('ias','valor')">Valor acerto</th>
+            <th onclick="doSort('ias','_dir')">Direcção</th>
+            <th onclick="doSort('ias','_estado')">Estado</th>
+          </tr></thead>
+          <tbody id="iasBody"></tbody>
+        </table>
+      </div>
+      <div id="iasEmpty" class="empty"><div class="empty-i">📑</div><div id="iasEmptyMsg">Carrega SAP e Unilog e processa — ou sem diferenças (já sem FI)</div></div>
+    </div>
+  </div>
+  </div><!-- /recon-inventario-sem-fi -->
+
+  <!-- SUB: LIMPEZA DE DEPÓSITO -->
+  <div id="recon-limpeza" style="display:none">
+  <div class="card">
+    <div class="ch">
+      <div class="ct">Limpeza de Depósito</div>
+      <button class="btn bp bs" id="ldExportBtn" type="button" onclick="typeof ldExportAll==='function'?ldExportAll():toast('Módulo Limpeza de Depósito a carregar — recarrega a página','error')">⬇ Emitir de novo</button>
+    </div>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
+      Carrega o extract de stock SAP (com <strong>empresa</strong> / centro e <strong>depósito</strong>).
+      O documento de inventário sai logo, no mesmo modelo dos outros: <strong>Existência Física = 0</strong> e <strong>Inventário Contabilístico = stock SAP</strong> (desce a quantidade toda).
+      Se o ficheiro tiver mais do que uma empresa ou depósito, cada par sai num <strong>Excel separado</strong>
+      (<code>limpeza_deposito_EMPRESA_DEPOSITO_AAAA-MM-DD.xlsx</code>).
+    </p>
+    <div class="upload-grid" style="grid-template-columns:1fr;">
+      <div>
+        <div class="sl">Stock SAP do depósito</div>
+        <div class="uz" id="ldZone" onclick="document.getElementById('ldFile').click()" ondragover="event.preventDefault()" ondrop="typeof ldDrop==='function'&&ldDrop(event)">
+          <div style="font-size:26px;margin-bottom:8px">🧹</div>
+          <div style="font-size:13px;font-weight:600;margin-bottom:4px">Clica ou arrasta o Excel de stock</div>
+          <div style="font-size:11px;color:var(--muted)">Centro / Empresa, Depósito, Material, Lote, Quantidade…</div>
+          <div id="ldFn" style="font-family:var(--mono);font-size:11px;color:var(--green);margin-top:8px"></div>
+          <input type="file" id="ldFile" accept=".xlsx,.xls" onchange="typeof ldOnFile==='function'&&ldOnFile(this)">
+        </div>
+      </div>
+    </div>
+    <p id="ldWarn" style="font-size:12px;color:var(--yellow);margin:10px 0 0"></p>
+    <div class="kr" id="ldKpis" style="margin-top:14px"></div>
+    <div class="kr" id="ldGroups"></div>
+    <div id="ldFilterBanner" class="flt-banner" style="display:none">
+      Filtro activo: <strong id="ldFilterLbl"></strong>
+      <button type="button" class="btn bg bs" onclick="typeof ldClearGroup==='function'&&ldClearGroup()">Limpar filtro</button>
+    </div>
+    <p id="ldPreviewNote" style="font-size:11px;color:var(--muted);margin:0 0 8px"></p>
+    <div class="tw2" id="ldTableWrap" style="display:none">
+      <table id="ldTable">
+        <thead><tr>
+          <th onclick="doSort('ld','companyKey')">Empresa</th>
+          <th onclick="doSort('ld','depotSheet')">Depósito</th>
+          <th onclick="doSort('ld','material')">Cód. SAP</th>
+          <th onclick="doSort('ld','ean')">EAN</th>
+          <th onclick="doSort('ld','desc')">Descrição</th>
+          <th onclick="doSort('ld','lote')">Lote</th>
+          <th class="num" onclick="doSort('ld','qty')">Contabilístico</th>
+          <th class="num" onclick="doSort('ld','fisica')">Física</th>
+          <th class="num" onclick="doSort('ld','subir')">Subir</th>
+          <th class="num" onclick="doSort('ld','descer')">Descer</th>
+          <th class="num" onclick="doSort('ld','valor')">Valor acerto</th>
+        </tr></thead>
+        <tbody id="ldBody"></tbody>
+      </table>
+    </div>
+    <div id="ldEmpty" class="empty"><div class="empty-i">🧹</div><div id="ldEmptyMsg">Carrega o extract de stock SAP — o documento sai ao carregar</div></div>
+  </div>
+  </div><!-- /recon-limpeza -->
 </div>
 
 <!-- ══ ALERTAS AÇÃO URGENTE ══ -->
@@ -2096,7 +2174,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.169 — Piso antigo ainda vale:</strong> em novembro, se a Unilog ainda cobrou o mínimo anterior (SP R$ 29, cerca de R$ 32,68 com impostos) ou a TDE de R$ 165, isso continua conforme. O piso novo também conta.
+        <strong>Atualização v1.8.170 — Gestão inventários:</strong> módulo com dados próprios (SAP/WMS início + pós Zion), relatórios SAP/WMS/físico, exclusão de equip. profissional e CX papelão, e débito Unilog só se o líquido físico − SAP for negativo. Excel de acerto com criar-SAP primeiro e sombreado.
+        <br><strong>Atualização v1.8.169 — Piso antigo ainda vale:</strong> em novembro, se a Unilog ainda cobrou o mínimo anterior (SP R$ 29, cerca de R$ 32,68 com impostos) ou a TDE de R$ 165, isso continua conforme. O piso novo também conta.
         <br><strong>Atualização v1.8.168 — TDE e frete mínimo de novembro:</strong> a partir da quinzena de novembro/2026 a TDE é R$ 300 e o frete mínimo é o da carta Unilog de 6 de novembro (SP 186, RJ 230, ES 250, MG 320, e os restantes estados). Até outubro continua R$ 165 e a tabela antiga. Os valores da carta são sem impostos; a app continua a aplicar os 11,25%.
         <br><strong>Atualização v1.8.167 — Nome do cliente:</strong> se a NF ainda não está no ZFACT, a lista mostra o destinatário que veio no ficheiro da Unilog.
         <br><strong>Atualização v1.8.166 — Transferências internas:</strong> os camiões em que o destinatário é a própria Delta (as notas 4555–4560 e as seguintes, como 4561–4573) ficam fora da cobrança em qualquer carregamento novo. Não voltam à lista de problemas.
@@ -3560,9 +3639,6 @@ async function init(){
       if(t.dataset.page==='recon'){
         ensureStockCloudLoaded({silent:true}).then(()=>{
           if(pageNeedsRender('recon')){renderReconPage();markPageRendered('recon');}
-          if(typeof renderMapaAcertosPage==='function'&&document.getElementById('recon-acerto')?.style.display!=='none')renderMapaAcertosPage();
-          if(typeof renderInventarioAcertoPage==='function'&&document.getElementById('recon-inventario')?.style.display!=='none')renderInventarioAcertoPage();
-          if(typeof renderInventarioAcertoSemFiPage==='function'&&document.getElementById('recon-inventario-sem-fi')?.style.display!=='none')renderInventarioAcertoSemFiPage();
           if(document.getElementById('recon-insumos')?.style.display!=='none'){
             if(typeof renderInsumosPage==='function')renderInsumosPage();
             if(typeof ensureInsumosCloudLoaded==='function')ensureInsumosCloudLoaded({silent:true});
@@ -3570,6 +3646,29 @@ async function init(){
           }
           loadReconNotas().catch(()=>{});
         }).catch(e=>console.warn('[nav] recon stock',e));
+      }
+      if(t.dataset.page==='inventario'){
+        if(typeof syncInventarioAcertoNav==='function')syncInventarioAcertoNav();
+        const openInv=function(){
+          const activeIt=document.querySelector('#invIts .it.active')||document.getElementById('it-inv-dados');
+          if(activeIt){
+            const name=activeIt.id==='it-inv-dados'?'invdados'
+              :activeIt.id==='it-inventario-acerto'?'inventario'
+              :activeIt.id==='it-inv-sf'?'invsapfis'
+              :activeIt.id==='it-inv-wf'?'invwmsfis'
+              :activeIt.id==='it-inv-sw'?'invsapwms'
+              :activeIt.id==='it-inv-val'?'invvalidar'
+              :activeIt.id==='it-acerto-sem-valor'?'acerto'
+              :activeIt.id==='it-limpeza-deposito'?'limpeza'
+              :'invdados';
+            reconTab(name,activeIt);
+          }else if(typeof iaLoadSaved==='function'){
+            iaLoadSaved();
+          }
+        };
+        if(typeof loadOccParams==='function'&&(!occParams||!occParams.length)){
+          loadOccParams().then(openInv).catch(function(e){console.warn('[nav] inventário cadastro',e);openInv();});
+        }else openInv();
       }
       if(t.dataset.page==='alertas'){
         ensureStockCloudLoaded({silent:true}).then(()=>{
@@ -6747,10 +6846,15 @@ function switchCompany(){
   applyStockFileLabelsFromMeta().catch(()=>{});
   // If user is already on a stock-dependent page, restore for the new company on demand
   const activePage=document.querySelector('.page.active')?.id||'';
-  if(['page-recon','page-alertas','page-occupation','page-cadastro'].includes(activePage)){
+  if(typeof syncInventarioAcertoNav==='function')syncInventarioAcertoNav();
+  if(['page-recon','page-alertas','page-occupation','page-cadastro','page-inventario'].includes(activePage)){
     ensureStockCloudLoaded({silent:true}).then(()=>{
       invalidatePageRenderCache();
       if(activePage==='page-recon'){renderReconPage();markPageRendered('recon');}
+      if(activePage==='page-inventario'){
+        const it=document.querySelector('#invIts .it.active');
+        if(it)it.click();
+      }
       if(activePage==='page-alertas'){renderAlertPage();markPageRendered('alertas');}
       if(activePage==='page-occupation'){renderOccView();renderOccPkPk();renderOccBase();markPageRendered('occupation');}
       if(activePage==='page-cadastro'){renderCadastro();markPageRendered('cadastro');}
@@ -6924,24 +7028,33 @@ function renderUpKpis(){
 
 // ── RECON TAB SWITCH ──
 function reconTab(name,el){
-  el.closest('#reconIts').querySelectorAll('.it').forEach(t=>t.classList.remove('active'));
-  el.classList.add('active');
-  document.getElementById('recon-lote').style.display=name==='lote'?'':'none';
-  document.getElementById('recon-ean').style.display=name==='ean'?'':'none';
-  const acertoEl=document.getElementById('recon-acerto');
-  if(acertoEl)acertoEl.style.display=name==='acerto'?'':'none';
-  const invEl=document.getElementById('recon-inventario');
-  if(invEl)invEl.style.display=name==='inventario'?'':'none';
-  const invSemFiEl=document.getElementById('recon-inventario-sem-fi');
-  if(invSemFiEl)invSemFiEl.style.display=name==='inventarioSemFi'?'':'none';
-  const limpezaEl=document.getElementById('recon-limpeza');
-  if(limpezaEl)limpezaEl.style.display=name==='limpeza'?'':'none';
-  const insumosEl=document.getElementById('recon-insumos');
-  if(insumosEl)insumosEl.style.display=name==='insumos'?'':'none';
+  const bar=el&&el.closest?el.closest('.its'):null;
+  if(bar)bar.querySelectorAll('.it').forEach(t=>t.classList.remove('active'));
+  if(el)el.classList.add('active');
+  const show=(id,on)=>{const n=document.getElementById(id);if(n)n.style.display=on?'':'none';};
+  show('recon-lote',name==='lote');
+  show('recon-ean',name==='ean');
+  show('recon-acerto',name==='acerto');
+  show('recon-inventario',name==='inventario');
+  show('recon-invdados',name==='invdados');
+  show('recon-invsapfis',name==='invsapfis');
+  show('recon-invwmsfis',name==='invwmsfis');
+  show('recon-invsapwms',name==='invsapwms');
+  show('recon-invvalidar',name==='invvalidar');
+  show('recon-limpeza',name==='limpeza');
+  show('recon-insumos',name==='insumos');
   if(name==='ean')renderEanView();
-  if(name==='acerto'&&typeof renderMapaAcertosPage==='function')renderMapaAcertosPage();
+  if(name==='acerto'){
+    ensureStockCloudLoaded({silent:true}).then(()=>{
+      if(typeof renderMapaAcertosPage==='function')renderMapaAcertosPage();
+    }).catch(e=>console.warn('[reconTab] acerto',e));
+  }
   if(name==='inventario'&&typeof renderInventarioAcertoPage==='function')renderInventarioAcertoPage();
-  if(name==='inventarioSemFi'&&typeof renderInventarioAcertoSemFiPage==='function')renderInventarioAcertoSemFiPage();
+  if(name==='invdados'&&typeof iaLoadSaved==='function')iaLoadSaved();
+  if(name==='invsapfis'&&typeof renderInventarioReport==='function')renderInventarioReport('irsf');
+  if(name==='invwmsfis'&&typeof renderInventarioReport==='function')renderInventarioReport('irwf');
+  if(name==='invsapwms'&&typeof renderInventarioReport==='function')renderInventarioReport('irsw');
+  if(name==='invvalidar'&&typeof renderInventarioReport==='function')renderInventarioReport('irv');
   if(name==='limpeza'&&typeof renderLimpezaDepositoPage==='function')renderLimpezaDepositoPage();
   if(name==='insumos'){
     ensureStockCloudLoaded({silent:true}).then(()=>{
@@ -7850,6 +7963,13 @@ async function loadOccParams(){
       occParams=data;invalidateReconExclEANs();updateOccFilters();
       const ap=document.querySelector('.page.active');
       if(ap&&ap.id==='page-occupation'&&uniData){renderOccView();renderOccPkPk();}
+      if(ap&&ap.id==='page-inventario'){
+        if(typeof renderInventarioAcertoPage==='function'&&document.getElementById('recon-inventario')?.style.display!=='none')renderInventarioAcertoPage();
+        ['irsf','irwf','irsw','irv'].forEach(function(p){
+          const el=document.getElementById(p==='irsf'?'recon-invsapfis':p==='irwf'?'recon-invwmsfis':p==='irsw'?'recon-invsapwms':'recon-invvalidar');
+          if(el&&el.style.display!=='none'&&typeof renderInventarioReport==='function')renderInventarioReport(p);
+        });
+      }
     }
   }catch(e){}
 }
@@ -10908,11 +11028,11 @@ function applyResizable(){scheduleColResize();}
   // inventario-acerto.js / mapa-acertos.js are optional — never block app boot on them
   function loadInventarioAcerto() {
     // mapa-acertos first — Acerto Inventário reuses maExportPatchedXlsx / same template
-    load('mapa-acertos.js', 'v=1.0.18', function () {
-      load('inventario-acerto.js', 'v=1.1.4');
+    load('mapa-acertos.js', 'v=1.0.20', function () {
+      load('inventario-acerto.js', 'v=1.2.17');
       load('limpeza-deposito.js', 'v=1.0.0');
     }, function () {
-      load('inventario-acerto.js', 'v=1.1.4');
+      load('inventario-acerto.js', 'v=1.2.17');
     });
   }
   load('fretes.js', 'v=1.8.169', function () {

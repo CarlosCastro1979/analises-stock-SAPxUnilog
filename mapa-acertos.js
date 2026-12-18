@@ -1,7 +1,9 @@
 /* Mapa Acertos — doc. acerto sem valor (redistribuição EAN neto zero; cx→0044 só se ainda fora) */
 (function (global) {
   'use strict';
-  const MAPA_ACERTOS_JS_VERSION = '1.0.18';
+  const MAPA_ACERTOS_JS_VERSION = '1.0.20';
+  /** Gray fill style ids (cols A–O) injected for inventário «criar em SAP» rows. */
+  let _maGrayStyles = null;
   /** @deprecated test filter removed — full SAP-stock scope. Kept empty for old callers. */
   const MA_TEST_MATERIALS = [];
   /** @deprecated */
@@ -873,7 +875,58 @@
    * Template historically hid Dif signs with [White] numFmts and right-aligned Justificações
    * (clips "acerto…" → "o entre depositos"). Force visible black #,##0.000 and left+wrap on O.
    */
-  function maFixStylesXml(stylesXml) {
+  function maIsCriarSapRow(row) {
+    const q = maRowExcelQtys(row);
+    return !(q.contabilistico > 0) && (q.fisica > 0);
+  }
+  function maSortInventarioDepotRows(list) {
+    return (list || []).slice().sort(function (a, b) {
+      const az = maIsCriarSapRow(a) ? 0 : 1;
+      const bz = maIsCriarSapRow(b) ? 0 : 1;
+      if (az !== bz) return az - bz;
+      const am = String(a.material || '').localeCompare(String(b.material || ''), 'pt');
+      if (am) return am;
+      return String(a.lote || '').localeCompare(String(b.lote || ''), 'pt');
+    }).map(function (r) {
+      r._criarSap = maIsCriarSapRow(r);
+      return r;
+    });
+  }
+  /** Append light-gray fill + cellXfs clones of MA_CLEAN_STYLES; returns {A:'…', …}. */
+  function maInjectGrayStyles(stylesXml) {
+    const fillXml = '<fill><patternFill patternType="solid"><fgColor rgb="FFE8E8E8"/></patternFill></fill>';
+    const fillsM = stylesXml.match(/<fills count="(\d+)">([\s\S]*?)<\/fills>/);
+    if (!fillsM) return { xml: stylesXml, map: null };
+    const fillCount = parseInt(fillsM[1], 10);
+    const newFillId = fillCount;
+    stylesXml = stylesXml.replace(fillsM[0], '<fills count="' + (fillCount + 1) + '">' + fillsM[2] + fillXml + '</fills>');
+    const xfsM = stylesXml.match(/<cellXfs count="(\d+)">([\s\S]*?)<\/cellXfs>/);
+    if (!xfsM) return { xml: stylesXml, map: null };
+    const xfList = [];
+    const reXf = /<xf\b[^/]*\/>|<xf\b[\s\S]*?<\/xf>/g;
+    let m;
+    while ((m = reXf.exec(xfsM[2]))) xfList.push(m[0]);
+    const map = {};
+    const added = [];
+    Object.keys(MA_CLEAN_STYLES).forEach(function (col) {
+      const srcIdx = parseInt(MA_CLEAN_STYLES[col], 10);
+      const src = xfList[srcIdx];
+      if (!src) return;
+      var xf = src
+        .replace(/\bfillId="\d+"/g, 'fillId="' + newFillId + '"')
+        .replace(/\bapplyFill="[^"]*"/g, '');
+      if (!/\bapplyFill=/.test(xf)) {
+        xf = xf.replace(/<xf\b/, '<xf applyFill="1"');
+      }
+      map[col] = String(xfList.length + added.length);
+      added.push(xf);
+    });
+    if (!added.length) return { xml: stylesXml, map: null };
+    const newCount = xfList.length + added.length;
+    stylesXml = stylesXml.replace(xfsM[0], '<cellXfs count="' + newCount + '">' + xfList.join('') + added.join('') + '</cellXfs>');
+    return { xml: stylesXml, map: map };
+  }
+  function maFixStylesXml(stylesXml, opts) {
     stylesXml = stylesXml
       .replace(/numFmtId="164" formatCode="[^"]*"/g, 'numFmtId="164" formatCode="#,##0.000;-#,##0.000"')
       .replace(/numFmtId="165" formatCode="[^"]*"/g, 'numFmtId="165" formatCode="#,##0.000;-#,##0.000"');
@@ -882,6 +935,12 @@
       /<xf numFmtId="49" fontId="43" fillId="0" borderId="10" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right"\/><\/xf>/g,
       '<xf numFmtId="49" fontId="21" fillId="0" borderId="10" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" wrapText="1"/></xf>'
     );
+    _maGrayStyles = null;
+    if (opts && opts.inventarioHeader) {
+      const inj = maInjectGrayStyles(stylesXml);
+      stylesXml = inj.xml;
+      _maGrayStyles = inj.map;
+    }
     return stylesXml;
   }
   /** Ensure L/M/O columns wide enough for qty and full justificativa. */
@@ -982,7 +1041,7 @@
    * See maRowExcelQtys for Física / Contabilístico semantics.
    */
   function maFillDataRow(sheetXml, rowNum, row) {
-    const styles = MA_CLEAN_STYLES;
+    const styles = (row && row._criarSap && _maGrayStyles) ? _maGrayStyles : MA_CLEAN_STYLES;
     const preco = maRound3(row.preco > 0 ? row.preco : maGetSapPrice(row.EAN_norm, row.material));
     const q = maRowExcelQtys(row);
     const existVal = preco > 0 ? maRound3(q.fisica * preco) : null;
@@ -1062,12 +1121,24 @@
     }
   }
 
-  function maPatchTemplateXlsx(templateBuf, depotRowsMap) {
+  function maPatchInventarioHeaderXml(xml) {
+    return String(xml || '')
+      .split('Departamento Comercial - ').join('Departamento Comercial - GN52 centro DFSP')
+      .split('   Assistência Técnica / Contabilidade').join('');
+  }
+  function maApplyInventarioHeader(files, ff) {
+    const u8 = maZipGet(files, 'xl/sharedStrings.xml');
+    if (!u8) return;
+    files['xl/sharedStrings.xml'] = ff.strToU8(maPatchInventarioHeaderXml(ff.strFromU8(u8)));
+  }
+
+  function maPatchTemplateXlsx(templateBuf, depotRowsMap, opts) {
     const ff = maFflate();
     const files = maNormalizeZipFiles(ff.unzip(new Uint8Array(templateBuf)));
+    if (opts && opts.inventarioHeader) maApplyInventarioHeader(files, ff);
     const stylesU8 = maZipGet(files, 'xl/styles.xml');
     if (stylesU8) {
-      files['xl/styles.xml'] = ff.strToU8(maFixStylesXml(ff.strFromU8(stylesU8)));
+      files['xl/styles.xml'] = ff.strToU8(maFixStylesXml(ff.strFromU8(stylesU8), opts));
     }
     const sheetPaths = maBuildSheetPathMap(files);
     if (!Object.keys(sheetPaths).length) {
@@ -1084,7 +1155,9 @@
         }
         continue;
       }
-      files[path] = ff.strToU8(maPatchSheetXml(ff.strFromU8(sheetU8), sheetName, depotRowsMap[dk] || []));
+      var rowsDk = depotRowsMap[dk] || [];
+      if (opts && opts.inventarioHeader) rowsDk = maSortInventarioDepotRows(rowsDk);
+      files[path] = ff.strToU8(maPatchSheetXml(ff.strFromU8(sheetU8), sheetName, rowsDk));
       patched++;
     }
     if (!patched) throw new Error('Nenhuma folha do Mapa Acertos foi escrita');
@@ -1112,43 +1185,58 @@
       if (ws[addr]) delete ws[addr];
     });
   }
+  function maSheetJsCell(v, t, gray) {
+    const cell = { t: t, v: v };
+    if (gray) cell.s = { fill: { patternType: 'solid', fgColor: { rgb: 'E8E8E8' } } };
+    return cell;
+  }
   function maFillSheetDataRow(ws, rowNum, row) {
     const preco = maRound3(row.preco > 0 ? row.preco : maGetSapPrice(row.EAN_norm, row.material));
     const q = maRowExcelQtys(row);
     const note = maJustification(row);
-    maSetCell(ws, 'A' + rowNum, { t: 's', v: String(row.material) });
-    maSetCell(ws, 'B' + rowNum, { t: 's', v: String(row.desc || '') });
-    if (row.lote) maSetCell(ws, 'C' + rowNum, { t: 's', v: String(row.lote) });
+    const g = !!row._criarSap;
+    maSetCell(ws, 'A' + rowNum, maSheetJsCell(String(row.material), 's', g));
+    maSetCell(ws, 'B' + rowNum, maSheetJsCell(String(row.desc || ''), 's', g));
+    if (row.lote) maSetCell(ws, 'C' + rowNum, maSheetJsCell(String(row.lote), 's', g));
     else delete ws['C' + rowNum];
-    maSetCell(ws, 'D' + rowNum, { t: 's', v: String(row.depotSheet) });
+    maSetCell(ws, 'D' + rowNum, maSheetJsCell(String(row.depotSheet), 's', g));
     delete ws['E' + rowNum];
     delete ws['G' + rowNum];
-    if (preco > 0) maSetCell(ws, 'F' + rowNum, { t: 'n', v: preco });
+    if (preco > 0) maSetCell(ws, 'F' + rowNum, maSheetJsCell(preco, 'n', g));
     else delete ws['F' + rowNum];
-    maSetCell(ws, 'H' + rowNum, { t: 's', v: String(row.umb || 'UN') });
-    maSetCell(ws, 'I' + rowNum, { t: 'n', v: q.fisica });
-    maSetCell(ws, 'J' + rowNum, { t: 'n', v: q.contabilistico });
-    if (preco > 0) maSetCell(ws, 'K' + rowNum, { t: 'n', v: maRound3(q.fisica * preco) });
+    maSetCell(ws, 'H' + rowNum, maSheetJsCell(String(row.umb || 'UN'), 's', g));
+    maSetCell(ws, 'I' + rowNum, maSheetJsCell(q.fisica, 'n', g));
+    maSetCell(ws, 'J' + rowNum, maSheetJsCell(q.contabilistico, 'n', g));
+    if (preco > 0) maSetCell(ws, 'K' + rowNum, maSheetJsCell(maRound3(q.fisica * preco), 'n', g));
     else delete ws['K' + rowNum];
-    if (q.subir > 0) maSetCell(ws, 'L' + rowNum, { t: 'n', v: q.subir });
+    if (q.subir > 0) maSetCell(ws, 'L' + rowNum, maSheetJsCell(q.subir, 'n', g));
     else delete ws['L' + rowNum];
-    if (q.descer > 0) maSetCell(ws, 'M' + rowNum, { t: 'n', v: q.descer });
+    if (q.descer > 0) maSetCell(ws, 'M' + rowNum, maSheetJsCell(q.descer, 'n', g));
     else delete ws['M' + rowNum];
-    if (preco > 0) maSetCell(ws, 'N' + rowNum, { t: 'n', v: maRound3((q.subir - q.descer) * preco) });
+    if (preco > 0) maSetCell(ws, 'N' + rowNum, maSheetJsCell(maRound3((q.subir - q.descer) * preco), 'n', g));
     else delete ws['N' + rowNum];
-    maSetCell(ws, 'O' + rowNum, { t: 's', v: note });
+    maSetCell(ws, 'O' + rowNum, maSheetJsCell(note, 's', g));
   }
-  function maPatchTemplateXlsxSheetJS(templateBuf, depotRowsMap) {
+  function maPatchTemplateXlsxSheetJS(templateBuf, depotRowsMap, opts) {
     if (typeof XLSX === 'undefined' || !XLSX.read || !XLSX.write) {
       throw new Error('XLSX não carregado — recarrega a página');
     }
     const wb = XLSX.read(new Uint8Array(templateBuf), { type: 'array', cellStyles: true });
+    if (opts && opts.inventarioHeader) {
+      for (const dk of MAPA_ACERTOS_DEPOTS) {
+        const wsH = wb.Sheets[MAPA_ACERTOS_SHEETS[dk]];
+        if (!wsH) continue;
+        maSetCell(wsH, 'F1', { t: 's', v: '' });
+        maSetCell(wsH, 'F3', { t: 's', v: 'Departamento Comercial - GN52 centro DFSP' });
+      }
+    }
     for (const dk of MAPA_ACERTOS_DEPOTS) {
       const sheetName = MAPA_ACERTOS_SHEETS[dk];
       const ws = wb.Sheets[sheetName];
       if (!ws) continue;
       maSetCell(ws, DEPOT_CELL, { t: 's', v: sheetName });
-      const dataRows = depotRowsMap[dk] || [];
+      var dataRows = depotRowsMap[dk] || [];
+      if (opts && opts.inventarioHeader) dataRows = maSortInventarioDepotRows(dataRows);
       if (dataRows.some(function (r) { return r.semValorExcel; })) {
         maSetCell(ws, 'I7', { t: 's', v: 'Existência' });
         maSetCell(ws, 'I8', { t: 's', v: 'Física' });
@@ -1212,7 +1300,7 @@
    * Same template + ZIP patch — callers only choose which rows go into each depot sheet.
    * @returns {{ outBuf: Uint8Array, written: number, truncated: boolean, maxPerSheet: number, depotRowsMap: Object }}
    */
-  async function maExportPatchedXlsx(rows, filename) {
+  async function maExportPatchedXlsx(rows, filename, opts) {
     const depotRowsMap = {};
     var truncated = false;
     const maxPerSheet = DATA_END_ROW - DATA_START_ROW + 1;
@@ -1229,10 +1317,10 @@
     const ff = await maEnsureFflate();
     var outBuf;
     if (ff) {
-      outBuf = maPatchTemplateXlsx(buf, depotRowsMap);
+      outBuf = maPatchTemplateXlsx(buf, depotRowsMap, opts);
     } else if (typeof XLSX !== 'undefined' && XLSX.read && XLSX.write) {
       console.warn('[mapa-acertos] fflate indisponível — export via SheetJS');
-      outBuf = maPatchTemplateXlsxSheetJS(buf, depotRowsMap);
+      outBuf = maPatchTemplateXlsxSheetJS(buf, depotRowsMap, opts);
     } else {
       throw new Error('fflate não carregado — recarrega a página');
     }
