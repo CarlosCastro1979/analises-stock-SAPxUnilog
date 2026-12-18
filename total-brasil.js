@@ -47,11 +47,17 @@ function tbMesLabel(mesKey) {
 }
 
 /** Same derived columns as Total Custo Unilog — percentages always from the (summed) amounts. */
+function tbCents(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return 0;
+  return Math.round(x * 100) / 100;
+}
+
 function tbDerive(r) {
   const out = { ...r };
-  TB_AMOUNTS.forEach(k => { out[k] = Number(out[k]) || 0; });
-  out.total = out.armComImp + out.freteB2b;
-  out.totalComB2c = out.total + out.freteB2c;
+  TB_AMOUNTS.forEach(k => { out[k] = tbCents(out[k]); });
+  out.total = tbCents(out.armComImp + out.freteB2b);
+  out.totalComB2c = tbCents(out.total + out.freteB2c);
   out.pct = out.vendasLiq > 0 ? out.total / out.vendasLiq : null;
   out.pctVendasBrutas = out.vendasBrutas > 0 ? out.total / out.vendasBrutas : null;
   out.pctComB2c = out.vendasLiq > 0 ? out.totalComB2c / out.vendasLiq : null;

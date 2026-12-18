@@ -57,6 +57,7 @@ let subTableSort = { col: 'diff', dir: -1 };
 let monthSort = { col: 'mesRef', dir: 1 };
 let selectedMonth = '';
 let monthlyRows = [];
+let fteYearFilter = '';
 let _fteSkipAutosave = false;
 let _fteLoadedCompany = null;
 let activeCteSub = 'resumo';
@@ -105,6 +106,11 @@ function fteHasAnalysisData() {
 
 function fteCompany() {
   return typeof company !== 'undefined' ? company : 'DFB';
+}
+
+/** Q-BRASIL não tem B2C e pode não ter vendas nas duas quinzenas — o mês conta por inteiro. */
+function fteIsQbrasil() {
+  return fteCompany() === 'QB';
 }
 
 /** Wait until Supabase probe finished (avoid silent empty restore while still "conectando…"). */
@@ -241,7 +247,20 @@ const FTE_TAB_IDS = ['carregamento', 'analise-cte', 'analise-b2c', 'cte-vs-qz', 
 
 const FTE_ANALYSIS_TABS = new Set(['analise-cte', 'analise-b2c', 'cte-vs-qz', 'resumo-total']);
 
+function syncFteQbChrome() {
+  const qb = fteIsQbrasil();
+  document.querySelectorAll('.fte-tab[data-tab="analise-b2c"]').forEach(el => {
+    el.style.display = qb ? 'none' : '';
+  });
+  const qzTitle = document.querySelector('#fte-tab-carregamento .sl');
+  if (qzTitle) qzTitle.textContent = qb
+    ? 'Relatórios quinzenais Unilog (B2B)'
+    : 'Relatórios quinzenais Unilog (B2B + B2C)';
+}
+
 function switchFteTab(tab) {
+  if (fteIsQbrasil() && tab === 'analise-b2c') tab = 'resumo-total';
+  syncFteQbChrome();
   document.querySelectorAll('.fte-tab').forEach(x => {
     x.classList.toggle('active', x.dataset.tab === tab);
   });
@@ -506,6 +525,16 @@ function rederiveQzFilePeriods(pack) {
       monthOnly: f.format === 'export' && f.exportPeriod === 'mes' && !splitPart
     });
     if (!per) return;
+    const namedPeriod = !!(f.nameQuinzenaKey || f.footerQuinzenaKey);
+    const spanKeys = (!namedPeriod && !splitPart) ? qzSpanQuinzenaKeys(per) : [];
+    if (spanKeys.length >= 2) {
+      const splitChange = qzSplitStoredSpanFile(pack, f, spanKeys);
+      if (splitChange) {
+        changed.push(splitChange);
+        console.log('[fretes] qz span months', f.fileName, '→', splitChange.toLabel);
+      }
+      return;
+    }
     const qk = per.quinzenaKey;
     const out = { n: 0, v: 0, byKey: {} };
     Object.entries(per.by).forEach(([k, b]) => {
@@ -825,7 +854,113 @@ async function backupQuinzenalPackForVersion(co, rawB64, rawName) {
 }
 
 function qzPeriodChangedNote(changed) {
-  return (changed || []).map(c => `${c.fileName}: ${c.from ? qzKeyLabel(c.from) : 'sem quinzena'} → ${qzKeyLabel(c.to)}`).join(' · ');
+  return (changed || []).map(c => `${c.fileName}: ${c.from ? qzKeyLabel(c.from) : 'sem quinzena'} → ${c.toLabel || qzKeyLabel(c.to)}`).join(' · ');
+}
+
+/** Partir um ficheiro já guardado (sem quinzena no nome) cujas datas cobrem vários meses. */
+function qzSplitStoredSpanFile(pack, f, keys) {
+  const keySet = new Set(keys);
+  const listName = f.canal === 'B2C' ? 'b2cRows' : 'b2bRows';
+  const rows = (pack[listName] || []).filter(r => r.fileName === f.fileName);
+  if (!rows.length) return null;
+  const buckets = new Map(keys.map(k => [k, []]));
+  const fallback = keys[0];
+  const qkOf = (dtCte, dtNF) => {
+    const d = parseSapBrDate(dtCte) || parseSapBrDate(dtNF);
+    const qk = d ? qzKeyOfDate(d) : '';
+    return keySet.has(qk) ? qk : fallback;
+  };
+  if (f.canal === 'B2B') {
+    rows.forEach(r => {
+      const groups = new Map();
+      const ctes = Array.isArray(r.ctes) && r.ctes.length ? r.ctes : null;
+      if (ctes) {
+        ctes.forEach(c => {
+          const qk = qkOf(c.dtCte, r.dtNF);
+          if (!groups.has(qk)) groups.set(qk, []);
+          groups.get(qk).push(c);
+        });
+      } else {
+        groups.set(qkOf(null, r.dtNF), []);
+      }
+      groups.forEach((ctesPart, qk) => {
+        const p = qzPeriodFields(qk);
+        const pago = ctesPart.length ? ctesPart.reduce((s, c) => s + num(c.pago), 0) : num(r.pago);
+        buckets.get(qk).push({
+          ...r,
+          ctes: ctesPart,
+          pago,
+          nCte: ctesPart.length || r.nCte || 1,
+          temDevolucao: ctesPart.some(c => c.devolucao) || (!ctesPart.length && !!r.temDevolucao),
+          fileName: qzSpanPartFileName(f.fileName, p),
+          mesKey: p.mesKey,
+          mesLabel: p.mesLabel,
+          quinzenaKey: p.quinzenaKey,
+          quinzenaLabel: p.quinzenaLabel
+        });
+      });
+    });
+  } else {
+    rows.forEach(r => {
+      const qk = qkOf(r.dtCte, r.dtColeta || r.dtNF);
+      const p = qzPeriodFields(qk);
+      buckets.get(qk).push({
+        ...r,
+        fileName: qzSpanPartFileName(f.fileName, p),
+        mesKey: p.mesKey,
+        mesLabel: p.mesLabel,
+        quinzenaKey: p.quinzenaKey,
+        quinzenaLabel: p.quinzenaLabel
+      });
+    });
+  }
+  const newFiles = [];
+  const newRows = [];
+  keys.forEach(qk => {
+    const partRows = buckets.get(qk) || [];
+    if (!partRows.length) return;
+    const p = qzPeriodFields(qk);
+    const pago = partRows.reduce((s, r) => s + num(r.pago), 0);
+    newRows.push(...partRows);
+    newFiles.push({
+      ...f,
+      fileName: qzSpanPartFileName(f.fileName, p),
+      sourceFileName: f.sourceFileName || f.fileName,
+      periodSplit: true,
+      periodSource: 'datas',
+      mesKey: p.mesKey,
+      mesLabel: p.mesLabel,
+      quinzenaKey: p.quinzenaKey,
+      quinzenaLabel: p.quinzenaLabel,
+      rowCount: partRows.length,
+      nfCount: partRows.length,
+      totalPago: pago,
+      totalCte: partRows.reduce((s, r) => s + num(r.nCte), 0),
+      resumoTotalFrete: null,
+      resumoImpostos: null,
+      resumoTotalComImpostos: pago,
+      resumoTotalValorNF: partRows.reduce((s, r) => s + num(r.valorNF), 0),
+      periodWarnings: [`Vários meses no mesmo ficheiro — cada cobrança ficou no seu mês (${p.quinzenaLabel})`],
+      foraQz: undefined
+    });
+  });
+  if (newFiles.length < 2) return null;
+  pack[listName] = (pack[listName] || []).filter(r => r.fileName !== f.fileName).concat(newRows);
+  pack.files = (pack.files || []).filter(x => x.fileName !== f.fileName).concat(newFiles);
+  return {
+    fileName: f.fileName,
+    canal: f.canal,
+    from: f.quinzenaKey || f.mesKey || '',
+    to: keys[keys.length - 1],
+    toLabel: keys.map(qzKeyLabel).join(' + '),
+    totalPago: num(f.totalPago)
+  };
+}
+
+function qzSpanPartFileName(fileName, p) {
+  const ext = (String(fileName).match(/\.xlsx?$/i) || ['.xlsx'])[0];
+  const stem = String(fileName).replace(/\.xlsx?$/i, '');
+  return `${stem} (${p.quinzenaLabel || p.quinzenaKey})${ext}`;
 }
 
 function encodeQuinzenalPackB64(pack) {
@@ -1106,6 +1241,7 @@ function resolveFretesOpsStartMes(allKeys) {
 
 function covQzMark(qs, opts) {
   if (!qs || !qs.size) return { text: '—', cls: 'cov-miss', title: 'Sem quinzenal' };
+  if (opts?.monthComplete) return { text: '✓', cls: 'cov-ok', title: 'Mês completo — a Q-BRASIL pode não ter as duas quinzenas' };
   const has1 = qs.has(1);
   const has2 = qs.has(2);
   const hasUnk = [...qs].some(q => q !== 1 && q !== 2);
@@ -1162,18 +1298,19 @@ function buildLoadCoverageRows() {
   if (!sorted.length) return [];
   const span = enumerateMesKeysInclusive(sorted[0], sorted[sorted.length - 1]);
   const keys = (span.length && span.length <= 36 ? span : sorted).filter(k => k >= opsStart);
+  const qb = fteIsQbrasil();
   return keys.map(mesKey => {
     // Ops-start Nov only: Unilog 2ªQ-only is expected (not later Novembers)
     const allow2qOnly = mesKey === FRETES_OPS_START_MES;
-    const b2bMark = covQzMark(b2b.get(mesKey), { allowSecondQuinzenaOnly: allow2qOnly });
-    const b2cMark = covQzMark(b2c.get(mesKey), { allowSecondQuinzenaOnly: allow2qOnly });
+    const b2bMark = covQzMark(b2b.get(mesKey), { allowSecondQuinzenaOnly: allow2qOnly, monthComplete: qb });
+    const b2cMark = qb ? null : covQzMark(b2c.get(mesKey), { allowSecondQuinzenaOnly: allow2qOnly });
     const hasZ = zfact.has(mesKey);
     const zMark = hasZ
       ? { text: '✓', cls: 'cov-ok', title: 'NFs ZFACT neste mês' }
       : { text: '—', cls: 'cov-miss', title: 'Sem ZFACT neste mês' };
-    const hasQz = b2bMark.text !== '—' || b2cMark.text !== '—';
-    const partialQz = b2bMark.cls === 'cov-partial' || b2cMark.cls === 'cov-partial';
-    const canalGap = (b2bMark.text !== '—') !== (b2cMark.text !== '—');
+    const hasQz = b2bMark.text !== '—' || (b2cMark && b2cMark.text !== '—');
+    const partialQz = b2bMark.cls === 'cov-partial' || (b2cMark && b2cMark.cls === 'cov-partial');
+    const canalGap = !qb && ((b2bMark.text !== '—') !== (b2cMark.text !== '—'));
     const crossGap = hasQz !== hasZ;
     return {
       mesKey,
@@ -1202,14 +1339,16 @@ function renderLoadCoverageSummary() {
     let yearRow = '';
     if (r.year !== lastYear) {
       lastYear = r.year;
-      yearRow = `<tr class="cov-year"><td colspan="4">${r.year}</td></tr>`;
+      yearRow = `<tr class="cov-year"><td colspan="${fteIsQbrasil() ? 3 : 4}">${r.year}</td></tr>`;
     }
     const cell = (m) => `<td class="cov-cell ${m.cls}" title="${m.title || ''}">${m.text}</td>`;
+    const qb = fteIsQbrasil();
     return `${yearRow}<tr class="${r.gap ? 'cov-gap' : ''}">
       <td class="cov-mes">${r.mesLabel}</td>
-      ${cell(r.b2b)}${cell(r.b2c)}${cell(r.zfact)}
+      ${cell(r.b2b)}${qb ? '' : cell(r.b2c)}${cell(r.zfact)}
     </tr>`;
   }).join('');
+  const qb = fteIsQbrasil();
   el.style.display = 'block';
   el.innerHTML = `
     <div class="fte-cov-head">
@@ -1219,12 +1358,15 @@ function renderLoadCoverageSummary() {
     <div class="fte-cov-tbl-wrap">
       <table class="fte-cov-tbl">
         <thead><tr>
-          <th>Mês</th><th style="text-align:center">B2B</th><th style="text-align:center">B2C</th><th style="text-align:center">ZFACT</th>
+          <th>Mês</th><th style="text-align:center">B2B</th>${qb ? '' : '<th style="text-align:center">B2C</th>'}<th style="text-align:center">ZFACT</th>
         </tr></thead>
         <tbody>${body}</tbody>
       </table>
     </div>
-    <div class="fte-cov-foot">Cobertura desde ${fmtMesLabel(FRETES_OPS_START_MES)} (início da operação ~10 Nov). Linhas a amarelo: falta B2B ou B2C, só uma quinzena (excepto Nov inicial: só 2ªQ é esperado), ou Unilog sem ZFACT (e vice-versa).</div>`;
+    <div class="fte-cov-foot">${qb
+      ? 'Q-BRASIL: o mês conta por inteiro mesmo que falte uma quinzena. Não há B2C. Linhas a amarelo: falta B2B ou Unilog sem ZFACT (e vice-versa).'
+      : `Cobertura desde ${fmtMesLabel(FRETES_OPS_START_MES)} (início da operação ~10 Nov). Linhas a amarelo: falta B2B ou B2C, só uma quinzena (excepto Nov inicial: só 2ªQ é esperado), ou Unilog sem ZFACT (e vice-versa).`}</div>`;
+  syncFteQbChrome();
 }
 
 async function persistFretesFile(slot, fileName, arrayBuffer) {
@@ -6169,7 +6311,7 @@ function buildMonthlyDisplayRows(sorted) {
     out.push({ type: 'subtotal', label: `Total ${lastYear}`, year: lastYear, ...aggregateMonthTotals(yearGroup) });
   }
   noData.forEach(m => out.push({ type: 'month', ...m }));
-  if (sorted.length) {
+  if (sorted.length && fteCollectYears(dated.map(m => m.mesRef)).length > 1) {
     out.push({ type: 'total', label: 'Total geral', ...aggregateMonthTotals(sorted) });
   }
   return out;
@@ -6766,11 +6908,12 @@ function exportFilteredView() {
 }
 
 function exportMonthlyWorkbook() {
-  if (!monthlyRows.length) { fteToast('Sem dados mensais.'); return; }
+  const src = fteYearFilter ? monthlyRows.filter(m => fteInYear(m.mesRef, fteYearFilter)) : monthlyRows;
+  if (!src.length) { fteToast('Sem dados mensais.'); return; }
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(buildMonthlyExportRowsFull(monthlyRows)), 'Resumo mensal');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(buildMonthlyExportRowsFull(src)), 'Resumo mensal');
   const det = [];
-  monthlyRows.forEach(m => {
+  src.forEach(m => {
     m.items.forEach(x => det.push({ ...nfExportRow(x), 'Mês': m.mesLabel }));
   });
   if (det.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(det), 'Detalhe por mês');
@@ -6850,6 +6993,7 @@ function getFilteredNFs() {
   if (statusF) list = list.filter(x => x.status === statusF);
   if (transpF) list = list.filter(x => x.transportador === transpF);
   if (mesF) list = list.filter(x => x.mesRef === mesF);
+  else if (fteYearFilter) list = list.filter(x => fteInYear(x.mesRef, fteYearFilter));
   if (valorDiffF) list = list.filter(x => x.sapValorMismatch);
   if (sapMissingF) list = list.filter(x => x.sapMissing && !x.cobrancaDescontoSap);
   if (qzDupF) list = list.filter(x => x.qzDupCount > 0);
@@ -6862,17 +7006,99 @@ function getFilteredNFs() {
   return sortRows(list, NF_COLUMNS, tableSort);
 }
 
+function fteYearFromMesKey(key) {
+  const y = String(key || '').slice(0, 4);
+  return /^\d{4}$/.test(y) ? y : '';
+}
+
+function fteCollectYears(keys) {
+  return [...new Set((keys || []).map(fteYearFromMesKey).filter(Boolean))].sort();
+}
+
+function fteAllTransportYears() {
+  const keys = [];
+  (monthlyRows || []).forEach(m => keys.push(m.mesRef));
+  (quinzenalPack?.b2bMonthTotals || []).forEach(m => keys.push(m.mesKey));
+  (quinzenalPack?.b2cMonthTotals || []).forEach(m => keys.push(m.mesKey));
+  (quinzenalPack?.b2bRows || []).forEach(r => keys.push(r.mesKey || mesKeyFromQuinzenaKey(r.quinzenaKey)));
+  (quinzenalPack?.b2cRows || []).forEach(r => keys.push(resolveB2cRowMesKey(r)));
+  return fteCollectYears(keys);
+}
+
+function ftePickYear(years) {
+  const list = years || [];
+  const year = (fteYearFilter && list.includes(fteYearFilter)) ? fteYearFilter : (list[list.length - 1] || '');
+  if (year) fteYearFilter = year;
+  return year;
+}
+
+function fteSyncYearSelect(id, years) {
+  const list = (years && years.length) ? years : fteAllTransportYears();
+  const year = ftePickYear(list);
+  const sel = $(id);
+  if (sel) {
+    const html = list.map(y => `<option value="${y}">${y}</option>`).join('');
+    if (sel.innerHTML !== html) sel.innerHTML = html;
+    if (year && sel.value !== year) sel.value = year;
+  }
+  document.querySelectorAll('.fte-year-filter').forEach(sel => {
+    if (!list.length) return;
+    const html = list.map(y => `<option value="${y}">${y}</option>`).join('');
+    if (sel.innerHTML !== html) sel.innerHTML = html;
+    if (year && sel.value !== year) sel.value = year;
+  });
+  return year;
+}
+
+function fteInYear(key, year) {
+  if (!year) return true;
+  return fteYearFromMesKey(key) === year;
+}
+
+function fteB2bCompareYear(r) {
+  return fteYearFromMesKey(r?.mesKeyQz || r?.mesKey || r?.mesKeyCte || mesKeyFromQuinzenaKey(r?.quinzenaKey));
+}
+
+function fteOnYearChange(value) {
+  fteYearFilter = value || '';
+  if (selectedMonth && !fteInYear(selectedMonth, fteYearFilter)) {
+    selectedMonth = '';
+    const mSel = $('filterMes');
+    if (mSel) mSel.value = '';
+  }
+  fteFillMesFilter();
+  populateQzMonthFilters();
+  renderMonthlyTable();
+  if (quinzenalPack) {
+    renderQzB2b();
+    renderQzB2c();
+  }
+  renderResumoTotal();
+  renderTable();
+}
+
+function fteFillMesFilter() {
+  const mSel = $('filterMes');
+  if (!mSel || !monthlyRows.length) return;
+  const year = fteYearFilter;
+  if (selectedMonth && year && !fteInYear(selectedMonth, year)) selectedMonth = '';
+  const opts = year ? monthlyRows.filter(m => fteInYear(m.mesRef, year)) : monthlyRows;
+  mSel.innerHTML = '<option value="">Todos os meses</option>' + opts.map(m =>
+    `<option value="${m.mesRef}"${selectedMonth === m.mesRef ? ' selected' : ''}>${m.mesLabel} (${m.totalNF} NF)</option>`
+  ).join('');
+}
+
 function renderMonthlyTable() {
   if (!currentNFs.length) {
     $('monthTableBody').innerHTML = '<tr><td colspan="10" class="empty">Carrega uma análise primeiro.</td></tr>';
     return;
   }
   monthlyRows = computeMonthly(currentNFs);
+  const year = fteSyncYearSelect('yearMensal', fteAllTransportYears());
   renderSortableHead('monthTableHead', MONTH_COLUMNS, monthSort, renderMonthlyTable);
   const q = cteNfSearchQuery();
-  const monthSrc = q
-    ? monthlyRows.filter(m => (m.items || []).some(x => nfMatchesCteSearch(x, q)))
-    : monthlyRows;
+  let monthSrc = year ? monthlyRows.filter(m => fteInYear(m.mesRef, year)) : monthlyRows;
+  if (q) monthSrc = monthSrc.filter(m => (m.items || []).some(x => nfMatchesCteSearch(x, q)));
   const sorted = sortMonthlyRows(monthSrc, monthSort);
   const groupByYear = monthSort.col === 'mesRef';
   const displayRows = groupByYear
@@ -7264,12 +7490,8 @@ function renderAll() {
   }
 
   monthlyRows = computeMonthly(currentNFs);
-  const mSel = $('filterMes');
-  if (mSel) {
-    mSel.innerHTML = '<option value="">Todos os meses</option>' + monthlyRows.map(m =>
-      `<option value="${m.mesRef}"${selectedMonth === m.mesRef ? ' selected' : ''}>${m.mesLabel} (${m.totalNF} NF)</option>`
-    ).join('');
-  }
+  ftePickYear(fteAllTransportYears());
+  fteFillMesFilter();
 
   initMainTableHead();
   renderAnomaliesPanel();
@@ -9992,6 +10214,23 @@ function qzPeriodFromLines(lines, canal, opts = {}) {
   return { quinzenaKey, mesKey, split, keys, dated, undated: (lines || []).length - dated, by, outliers, field };
 }
 
+/**
+ * Quinzenas of a file that really covers several months (each month with at least 3 documentos).
+ * A quinzena nomeada com 1–2 CT-e fora do período não entra — esses continuam «fora da quinzena».
+ */
+function qzSpanQuinzenaKeys(per) {
+  if (!per?.dated || !per.by) return [];
+  const months = {};
+  Object.entries(per.by).forEach(([k, b]) => {
+    const m = String(k).slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(m)) return;
+    months[m] = (months[m] || 0) + (b.n || 0);
+  });
+  const substantial = Object.keys(months).filter(m => months[m] >= 3);
+  if (substantial.length < 2) return [];
+  return Object.keys(per.by).filter(k => substantial.includes(String(k).slice(0, 7))).sort();
+}
+
 /** Half of mesKey a line of a split full-month file goes to (other months → nearest half; undated → null). */
 function qzSplitKeyOfLine(line, canal, mesKey) {
   const bd = qzLineBillingDate(line, canal);
@@ -10028,17 +10267,26 @@ function qzPartsByDatePeriod(loaded, meta, opts = {}) {
   const warnings = [];
   let keys;
   let source = 'datas';
+  const namedPeriod = !!(footerQk || nameQk || footerMes || nameMes);
+  const spanKeys = per && !namedPeriod ? qzSpanQuinzenaKeys(per) : [];
+  const span = spanKeys.length >= 2;
   if (per) {
-    keys = per.keys;
-    const used = keys.map(qzKeyLabel).join(' + ');
-    const check = (label, qk, mes) => {
-      if (qk && !keys.includes(qk)) warnings.push(`${label} diz ${qzKeyLabel(qk)}, datas (${per.field}) indicam ${used} — usado ${used}`);
-      else if (!qk && mes && mes !== per.mesKey) warnings.push(`${label} diz ${fmtMesLabel(mes)}, datas (${per.field}) indicam ${used} — usado ${used}`);
-    };
-    check('Nome', nameQk, nameMes);
-    check('Rodapé', footerQk, footerMes);
-    if (per.split && !monthOnly) {
-      warnings.push(`Ficheiro com o mês inteiro (${per.field}) — dividido por data em ${used}`);
+    if (span) {
+      keys = spanKeys;
+      const used = [...new Set(keys.map(k => fmtMesLabel(k.slice(0, 7))))].join(', ');
+      warnings.push(`Vários meses no mesmo ficheiro (${per.field}) — cada cobrança fica no seu mês (${used})`);
+    } else {
+      keys = per.keys;
+      const used = keys.map(qzKeyLabel).join(' + ');
+      const check = (label, qk, mes) => {
+        if (qk && !keys.includes(qk)) warnings.push(`${label} diz ${qzKeyLabel(qk)}, datas (${per.field}) indicam ${used} — usado ${used}`);
+        else if (!qk && mes && mes !== per.mesKey) warnings.push(`${label} diz ${fmtMesLabel(mes)}, datas (${per.field}) indicam ${used} — usado ${used}`);
+      };
+      check('Nome', nameQk, nameMes);
+      check('Rodapé', footerQk, footerMes);
+      if (per.split && !monthOnly) {
+        warnings.push(`Ficheiro com o mês inteiro (${per.field}) — dividido por data em ${used}`);
+      }
     }
   } else if (footerQk || nameQk) {
     keys = [footerQk || nameQk];
@@ -10056,8 +10304,16 @@ function qzPartsByDatePeriod(loaded, meta, opts = {}) {
   };
   const split = keys.length > 1;
   const byKey = new Map(keys.map(k => [k, []]));
+  const spanSet = span ? new Set(keys) : null;
   loaded.rows.forEach(r => {
-    const k = split ? qzSplitKeyOfLine(r, canal, per.mesKey) : keys[0];
+    let k;
+    if (span) {
+      const bd = qzLineBillingDate(r, canal);
+      const dk = bd ? qzKeyOfDate(bd.d) : '';
+      k = spanSet.has(dk) ? dk : (per.quinzenaKey || keys[0]);
+    } else {
+      k = split ? qzSplitKeyOfLine(r, canal, per.mesKey) : keys[0];
+    }
     (byKey.get(k) || byKey.get(per?.quinzenaKey) || byKey.get(keys[0])).push(r);
   });
   const ext = (String(meta.fileName).match(/\.xlsx?$/i) || ['.xlsx'])[0];
@@ -10083,7 +10339,8 @@ function qzPartsByDatePeriod(loaded, meta, opts = {}) {
       foraQz: out.n ? { n: out.n, pago: out.v * factor } : undefined
     };
     if (split) {
-      partMeta.fileName = `${stem} (${p.quinzena}ªQ)${ext}`;
+      const tag = span ? (p.quinzenaLabel || p.quinzenaKey) : `${p.quinzena}ªQ`;
+      partMeta.fileName = `${stem} (${tag})${ext}`;
       partMeta.sourceFileName = meta.fileName;
       partMeta.periodSplit = true;
     }
@@ -10958,7 +11215,7 @@ function buildB2bMonthDisplayRows(totals, cteGrand) {
     out.push({ type: 'subtotal', label: `Total ${lastYear}`, year: lastYear, ...aggregateB2bMonthGroup(yearGroup) });
   }
   noData.forEach(m => out.push({ type: 'month', ...m }));
-  if (totals.length) {
+  if (totals.length && fteCollectYears(dated.map(m => m.mesKey)).length > 1) {
     const t = aggregateB2bMonthGroup(totals);
     if (cteGrand) {
       t.nfCountCte = cteGrand.nfCount;
@@ -10995,7 +11252,7 @@ function buildB2cMonthDisplayRows(totals) {
     out.push({ type: 'subtotal', label: `Total ${lastYear}`, year: lastYear, ...aggregateB2cMonthGroup(yearGroup) });
   }
   noData.forEach(m => out.push({ type: 'month', ...m }));
-  if (totals.length) {
+  if (totals.length && fteCollectYears(dated.map(m => m.mesKey)).length > 1) {
     out.push({ type: 'total', label: 'Total geral', ...aggregateB2cMonthGroup(totals) });
   }
   return out;
@@ -11652,7 +11909,9 @@ function fmtQzStatus(s) {
 
 function populateQzMonthFilters() {
   if (!quinzenalPack) return;
-  const keys = [...new Set((quinzenalPack.b2bRows || []).map(r => r.mesKey || mesKeyFromQuinzenaKey(r.quinzenaKey)).filter(k => k && k !== 'sem-mes'))].sort(compareMesRef);
+  ftePickYear(fteAllTransportYears());
+  const year = fteYearFilter;
+  const keys = [...new Set((quinzenalPack.b2bRows || []).map(r => r.mesKey || mesKeyFromQuinzenaKey(r.quinzenaKey)).filter(k => k && k !== 'sem-mes' && fteInYear(k, year)))].sort(compareMesRef);
   const sel = $('qzFilterQuinzena');
   if (sel) {
     const cur = sel.value;
@@ -11662,7 +11921,7 @@ function populateQzMonthFilters() {
     }).join('');
     sel.value = keys.includes(cur) ? cur : '';
   }
-  const keysB2c = [...new Set((quinzenalPack.b2cRows || []).map(r => resolveB2cRowMesKey(r)).filter(k => k && k !== 'sem-mes'))].sort(compareMesRef);
+  const keysB2c = [...new Set((quinzenalPack.b2cRows || []).map(r => resolveB2cRowMesKey(r)).filter(k => k && k !== 'sem-mes' && fteInYear(k, year)))].sort(compareMesRef);
   const selB2c = $('qzB2cFilterQuinzena');
   if (selB2c) {
     const cur = selB2c.value;
@@ -11806,13 +12065,21 @@ function buildResumoMonthDisplayRows(totals) {
     out.push({ type: 'subtotal', label: `Total ${lastYear}`, year: lastYear, ...aggregateResumoMonthGroup(yearGroup) });
   }
   noData.forEach(m => out.push({ type: 'month', ...m }));
-  if (totals.length) {
+  if (totals.length && fteCollectYears(dated.map(m => m.mesKey)).length > 1) {
     out.push({ type: 'total', label: 'Total geral', ...aggregateResumoMonthGroup(totals) });
   }
   return out;
 }
 
 function renderResumoMonthTableRow(label, m, rowClass) {
+  if (fteIsQbrasil()) {
+    return `<tr class="${rowClass || 'qz-month-row'}"><td><strong>${label}</strong></td>
+      <td class="right">${fmtMoney(m.fatCte)}</td>
+      <td class="right">${fmtMoney(m.freteCte)}</td>
+      <td class="right">${fmtMoney(m.freteQzB2b)}</td>
+      <td class="right">${fmtQzDiff(m.deltaQzB2b, 0.5)}</td>
+      <td class="right">${fmtResumoPct(m.pctFreteB2b)}</td></tr>`;
+  }
   return `<tr class="${rowClass || 'qz-month-row'}"><td><strong>${label}</strong></td>
     <td class="right">${fmtMoney(m.fatCte)}</td><td class="right">${fmtMoney(m.vendasB2c)}</td><td class="right">${fmtMoney(m.fatTotal)}</td>
     <td class="right">${fmtMoney(m.freteCte)}</td><td class="right">${fmtMoney(m.freteB2c)}</td><td class="right">${fmtMoney(m.freteTotal)}</td>
@@ -11874,15 +12141,31 @@ function renderResumoTotal() {
   if (content) content.style.display = hasData ? 'block' : 'none';
   if (!hasData) return;
 
+  const allMonths = buildResumoMonthlyRows();
+  const year = fteSyncYearSelect('yearResumo', fteAllTransportYears().length ? fteAllTransportYears() : fteCollectYears(allMonths.map(m => m.mesKey)));
+  const yearMonths = year ? allMonths.filter(m => fteInYear(m.mesKey, year)) : allMonths;
+  const yAgg = yearMonths.length ? aggregateResumoMonthGroup(yearMonths) : null;
+  if (yAgg) {
+    r.fatCte = yAgg.fatCte;
+    r.b2cVendas = yAgg.vendasB2c;
+    r.fatTotal = yAgg.fatTotal;
+    r.freteCte = yAgg.freteCte;
+    r.freteB2c = yAgg.freteB2c;
+    r.freteTotal = yAgg.freteTotal;
+    r.debitoUnilog = yAgg.freteTotal;
+    r.freteQzB2b = yAgg.freteQzB2b;
+    r.deltaQzB2b = yAgg.deltaQzB2b;
+  }
+
   const kpis = $('resumoKpis');
   if (kpis) {
     kpis.innerHTML = `
-      <div class="kpi"><div class="label">Faturação total</div><div class="value">${fmtMoney(r.fatTotal)}</div>
+      <div class="kpi"><div class="label">Faturação total${year ? ' ' + year : ''}</div><div class="value">${fmtMoney(r.fatTotal)}</div>
         <div class="sub">CT-e ${fmtMoney(r.fatCte)}${r.hasB2c ? ' + B2C ' + fmtMoney(r.b2cVendas) : ''}</div></div>
-      <div class="kpi"><div class="label">Custo frete total</div><div class="value">${fmtMoney(r.freteTotal)}</div>
+      <div class="kpi"><div class="label">Custo frete total${year ? ' ' + year : ''}</div><div class="value">${fmtMoney(r.freteTotal)}</div>
         <div class="sub">CT-e ${fmtMoney(r.freteCte)}${r.hasB2c ? ' + B2C ' + fmtMoney(r.freteB2c) : ''}</div></div>
-      <div class="kpi"><div class="label">Débito Unilog</div><div class="value">${fmtMoney(r.debitoUnilog)}</div>
-        <div class="sub">Soma fretes cobrados (CT-e + B2C)</div></div>
+      <div class="kpi"><div class="label">Débito Unilog${year ? ' ' + year : ''}</div><div class="value">${fmtMoney(r.debitoUnilog)}</div>
+        <div class="sub">${fteIsQbrasil() ? 'Frete B2B — a Q-BRASIL não tem B2C' : 'Soma fretes cobrados (CT-e + B2C)'}</div></div>
       <div class="kpi flag" title="Abatimento: ${FTE_COBRANCA_EXCL_CTE.size} CT-e não validados pela Unilog + devoluções Unilog R$ 4.804,84 + anomalias SAP R$ 217,46. Transferências 4555… nunca pagas, fora deste número.">
         <div class="label">Ajustes de cobrança</div>
         <div class="value">${fmtMoney(-(currentSummary?.ajusteCobranca || ajusteCobrancaBreakdown(r.exclCteInvalidos).total))}</div>
@@ -11893,21 +12176,35 @@ function renderResumoTotal() {
 
   const rec = $('resumoReconcile');
   if (rec) {
-    rec.innerHTML = `<strong>Consolidação:</strong> Faturação ${fmtMoney(r.fatTotal)} · Frete total ${fmtMoney(r.freteTotal)} = Débito Unilog ${fmtMoney(r.debitoUnilog)}
+    rec.innerHTML = `<strong>Consolidação${year ? ' ' + year : ''}:</strong> Faturação ${fmtMoney(r.fatTotal)} · Frete total ${fmtMoney(r.freteTotal)} = Débito Unilog ${fmtMoney(r.debitoUnilog)}
       ${r.hasB2bQz ? ` · Frete quinzenal B2B ${fmtMoney(r.freteQzB2b)} (Δ ${fmtMoney(r.deltaQzB2b)} vs CT-e)` : ''}
       · Ajustes de cobrança −${fmtMoney(currentSummary?.ajusteCobranca || ajusteCobrancaBreakdown(r.exclCteInvalidos).total)} (${FTE_COBRANCA_EXCL_CTE.size} CT-e não validados −${fmtMoney(r.exclCteInvalidos || FTE_UNILOG_INVALID_GROSS_TOTAL)} + devoluções Unilog −${fmtMoney(FTE_COBRANCA_CREDITO_UNILOG_DEV)} + anomalias SAP −${fmtMoney(FTE_COBRANCA_DESC_SAP_TOTAL)}; transferências nunca pagas não entram)`;
   }
 
   const body = $('resumoMonthBody');
   if (body) {
-    const monthTotals = buildResumoMonthlyRows();
+    const qb = fteIsQbrasil();
+    const cols = qb ? 6 : 12;
+    const head = body.closest('table')?.querySelector('thead tr');
+    if (head) {
+      head.innerHTML = qb
+        ? '<th>Mês</th><th class="right">Faturação</th><th class="right">Frete</th><th class="right">Frete QZ B2B</th><th class="right">Δ CT-e vs QZ B2B</th><th class="right" title="Frete ÷ Faturação">% frete</th>'
+        : '<th>Mês</th><th class="right">Faturação CT-e</th><th class="right">Vendas B2C</th><th class="right">Faturação total</th><th class="right">Frete CT-e</th><th class="right">Frete B2C</th><th class="right">Frete total</th><th class="right">Frete QZ B2B</th><th class="right">Δ CT-e vs QZ B2B</th><th class="right" title="Frete CT-e ÷ Faturação CT-e">% frete B2B</th><th class="right" title="Frete B2C ÷ Vendas B2C">% frete B2C</th><th class="right" title="Frete total ÷ Faturação total">% frete total</th>';
+    }
+    const blurb = document.querySelector('#fte-tab-resumo-total > p');
+    if (blurb) {
+      blurb.textContent = qb
+        ? 'Visão da Q-BRASIL ao mês — faturação e frete B2B. Não há B2C.'
+        : 'Visão consolidada B2B (CT-e) + B2C (quinzenal) — faturação, custo de frete e comparação com o débito Unilog.';
+    }
+    const monthTotals = yearMonths;
     if (!monthTotals.length) {
-      body.innerHTML = '<tr><td colspan="12" class="empty">Sem dados mensais — carrega CT-e e quinzenais</td></tr>';
+      body.innerHTML = `<tr><td colspan="${cols}" class="empty">Sem dados mensais — carrega CT-e e quinzenais</td></tr>`;
     } else {
       const displayRows = buildResumoMonthDisplayRows(monthTotals);
       body.innerHTML = displayRows.map(row => {
         if (row.type === 'year') {
-          return `<tr class="month-year-row"><td colspan="12"><strong>${row.label}</strong></td></tr>`;
+          return `<tr class="month-year-row"><td colspan="${cols}"><strong>${row.label}</strong></td></tr>`;
         }
         if (row.type === 'subtotal' || row.type === 'total') {
           const cls = row.type === 'total' ? 'month-total-row' : 'month-subtotal-row';
@@ -12013,15 +12310,24 @@ function exportB2bMismatchWorkbook() {
 }
 
 function renderQzB2b() {
-  const rows = quinzenalPack.b2bCompare || [];
-  const monthTotals = quinzenalPack.b2bMonthTotals || [];
+  const year = fteSyncYearSelect('yearB2b', fteAllTransportYears());
+  const rows = (quinzenalPack.b2bCompare || []).filter(r => !year || fteB2bCompareYear(r) === year);
+  const monthTotals = (quinzenalPack.b2bMonthTotals || []).filter(m => !year || fteInYear(m.mesKey, year));
   const cteGrand = cteGrandTotalsFromNFs();
+  const yearCte = monthTotals.reduce((a, m) => {
+    a.nfCount += num(m.nfCountCte);
+    a.totalValorNF += num(m.totalValorNFCte);
+    a.totalPago += num(m.totalPagoCte);
+    a.totalCte += num(m.totalCteCte);
+    return a;
+  }, { nfCount: 0, totalValorNF: 0, totalPago: 0, totalCte: 0 });
+  const cteForYear = year ? yearCte : cteGrand;
   const kpis = $('qzB2bKpis');
-  if (kpis) kpis.innerHTML = renderB2bCompareKpis(monthTotals, cteGrand, rows);
+  if (kpis) kpis.innerHTML = renderB2bCompareKpis(monthTotals, cteForYear, rows);
 
   const qzBody = $('qzB2bQuinzenaBody');
   if (qzBody) {
-    const displayRows = buildB2bMonthDisplayRows(monthTotals, cteGrand);
+    const displayRows = buildB2bMonthDisplayRows(monthTotals, year ? null : cteGrand);
     qzBody.innerHTML = displayRows.map(row => {
       if (row.type === 'year') {
         return `<tr class="month-year-row"><td colspan="13"><strong>${row.label}</strong></td></tr>`;
@@ -12103,8 +12409,9 @@ function renderQzB2b() {
 }
 
 function renderQzB2c() {
-  const rows = quinzenalPack.b2cRows || [];
-  const monthTotals = quinzenalPack.b2cMonthTotals || [];
+  const year = fteSyncYearSelect('yearB2c', fteAllTransportYears());
+  const rows = (quinzenalPack.b2cRows || []).filter(r => !year || fteInYear(resolveB2cRowMesKey(r), year));
+  const monthTotals = (quinzenalPack.b2cMonthTotals || []).filter(m => !year || fteInYear(m.mesKey, year));
   const yearTotals = buildB2CYearTotals(monthTotals);
   const grandTotal = aggregateB2cMonthGroup(monthTotals);
   const kpis = $('qzB2cKpis');
@@ -12116,7 +12423,7 @@ function renderQzB2c() {
 
   const regBody = $('qzB2cRegionBody');
   if (regBody) {
-    const regions = quinzenalPack.b2cRegionTotals || buildB2CRegionTotals(rows);
+    const regions = buildB2CRegionTotals(rows);
     regBody.innerHTML = regions.map(r => `<tr>
       <td><strong>${r.regiao}</strong></td>
       <td class="right">${r.count}</td>
@@ -12221,6 +12528,7 @@ function reloadFretesForCompany() {
   activeSubPanel = null;
   activeCteSub = 'resumo';
   selectedMonth = '';
+  fteYearFilter = '';
   fteCteFileName = '';
   fteCteBuffer = null;
   fteSapFileName = '';

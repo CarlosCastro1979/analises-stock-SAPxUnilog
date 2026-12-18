@@ -34,6 +34,7 @@ let armLastPersistedJson = '';
 let armNfUploadRows = [];
 const ARM_VENDAS_CACHE_MS = 60_000;
 let armCatalogOverrides = {};
+let armMensalYear = '';
 let armSorts = {
   mensal: { col: 'mesKey', dir: 1 },
   acumulado: { col: 'valor', dir: -1 },
@@ -124,6 +125,11 @@ const ARM_MESES_NOME = [
 
 function armCompany() {
   return typeof company !== 'undefined' ? company : 'DFB';
+}
+
+/** Q-BRASIL trabalha sem stock: o custo é a taxa de saída da NF, e o mês aparece mesmo sem Excel. */
+function armIsQbrasil() {
+  return armCompany() === 'QB';
 }
 
 /** Company whose data armPack / draft hold — a late load or autosave must never cross into another company. */
@@ -1308,6 +1314,7 @@ function armDedupePackMonths(pack) {
     }
     const keep = armMonthDataScore(m) >= armMonthDataScore(prev) ? m : prev;
     const drop = keep === m ? prev : m;
+    if (drop.vendasLiq && !keep.vendasLiq) keep.vendasLiq = drop.vendasLiq;
     if ((keep.servicos?.length || 0) > (drop.servicos?.length || 0)) {
       console.warn(`[armazem] dedupe ${k}: kept ${armMesLabel(keep)} (${keep.servicos.length} srv), dropped stale (${drop.fileName || '?'})`);
     }
@@ -1428,13 +1435,63 @@ function armGetVendasLiq(month) {
   return v > 0 ? v : null;
 }
 
+function armQbBrutasEditable(month) {
+  if (!armIsQbrasil()) return false;
+  if (!month || month._qbPlaceholder) return true;
+  if (month.nfRows?.length) return false;
+  if (month.entrySource === 'manual' || month.format === 'manual') return true;
+  return !(armGetNfBase(month) > 0);
+}
+
+function armQbEnsureMonth(pack, mesKey) {
+  let month = (pack.months || []).find(m => m.mesKey === mesKey);
+  if (month) return month;
+  month = armRecalcMonthTotals(armNormalizeMonth({
+    mesKey,
+    mesLabel: armMesLabel({ mesKey }),
+    fileName: `manual_${mesKey}`,
+    format: 'manual',
+    entrySource: 'manual',
+    servicos: [],
+    nfRows: []
+  }));
+  armPutMonthInPack(pack, month);
+  return month;
+}
+
+function armApplyManualVendasBrutas(month, val) {
+  month.servicos = month.servicos || [];
+  month.format = month.format || 'manual';
+  month.entrySource = month.entrySource || 'manual';
+  const idx = month.servicos.findIndex(s => s.isNf || s.catalogId === 'nf_percentual' || isNfPercentualService(s.rawName || s.normName));
+  if (!(val > 0)) {
+    if (idx >= 0) month.servicos.splice(idx, 1);
+    return;
+  }
+  const fee = Math.round(val * armNfRate() * 100) / 100;
+  const row = {
+    rawName: 'PERCENTUAL SOBRE NF EXPEDIDA',
+    normName: 'PERCENTUAL SOBRE NF EXPEDIDA',
+    catalogId: 'nf_percentual',
+    isNf: true,
+    qtde: val,
+    valorUnit: armNfRate(),
+    valor: fee
+  };
+  if (idx >= 0) month.servicos[idx] = { ...month.servicos[idx], ...row };
+  else month.servicos.push(row);
+}
+
 async function armSetVendasLiq(mesKey, rawVal) {
   const val = armNum(rawVal);
   const co = armCompany();
   if (armPackCompany !== co || armPackLoadedCo !== co) return;
   const pack = armEnsurePack();
-  const month = (pack.months || []).find(m => m.mesKey === mesKey);
-  if (!month) return;
+  let month = (pack.months || []).find(m => m.mesKey === mesKey);
+  if (!month) {
+    if (!armIsQbrasil() || !(val > 0)) return;
+    month = armQbEnsureMonth(pack, mesKey);
+  }
   const prev = armGetVendasLiq(month) || 0;
   if (val === prev) return;
   if (val > 0) month.vendasLiq = val;
@@ -1445,6 +1502,28 @@ async function armSetVendasLiq(mesKey, rawVal) {
   if (saved) armToast('Vendas Liq guardadas.');
   if (armActiveTab === 'mensal') renderArmMensal();
   if (armActiveTab === 'adicionais') renderArmAdicionais();
+}
+
+async function armSetVendasBrutas(mesKey, rawVal) {
+  const val = armNum(rawVal);
+  const co = armCompany();
+  if (!armIsQbrasil() || armPackCompany !== co || armPackLoadedCo !== co) return;
+  const pack = armEnsurePack();
+  let month = (pack.months || []).find(m => m.mesKey === mesKey);
+  if (!month) {
+    if (!(val > 0)) return;
+    month = armQbEnsureMonth(pack, mesKey);
+  }
+  if (!armQbBrutasEditable(month)) return;
+  const prev = armGetVendasBrutas(month) || 0;
+  if (Math.abs(val - prev) < 0.005) return;
+  armApplyManualVendasBrutas(month, val);
+  armRecalcMonthTotals(month);
+  month.manualUpdatedAt = new Date().toISOString();
+  pack.updatedAt = new Date().toISOString();
+  const saved = await persistArmPack(pack, { company: co });
+  if (saved) armToast('Vendas brutas guardadas. A taxa de saída da NF foi recalculada.');
+  if (armActiveTab === 'mensal') renderArmMensal();
 }
 
 function armGetNfBase(month) {
@@ -2723,9 +2802,13 @@ function armMensalMonthRowHtml(m) {
   const pctVbCom = armFmtPctGasto(pagoComImp, vendasBrutas);
   const partial = m.partialParse ? ' <span class="badge b-warn" title="' + armEsc(m.parseNote || '') + '">NF omitido</span>' : '';
   const vlDisplay = vendasLiq ? fmtArmNum(vendasLiq, 2) : '';
+  const vbDisplay = vendasBrutas ? fmtArmNum(vendasBrutas, 2) : '';
+  const brutasCell = armQbBrutasEditable(m)
+    ? `<td class="right"><input type="text" class="fi arm-vendas-brutas-input" data-mes="${armEsc(m.mesKey)}" value="${armEsc(vbDisplay)}" placeholder="R$ …" title="Faturação bruta — base da taxa de saída da NF, quando não há Excel" onblur="typeof armSetVendasBrutas==='function'&&armSetVendasBrutas('${armEsc(m.mesKey)}',this.value)" style="width:110px;text-align:right;font-size:11px;padding:4px 6px;"></td>`
+    : `<td class="right" title="Base NF / faturação bruta Unilog (armazenagem ${armNfRatePctLabel()})">${vendasBrutas > 0 ? armFmtMoney(vendasBrutas) : '—'}</td>`;
   return `<tr class="arm-mensal-month-row">
     <td>${armEsc(armMesLabel(m))}${partial}</td>
-    <td class="right" title="Base NF / faturação bruta Unilog (armazenagem ${armNfRatePctLabel()})">${vendasBrutas > 0 ? armFmtMoney(vendasBrutas) : '—'}</td>
+    ${brutasCell}
     <td class="right"><input type="text" class="fi arm-vendas-liq-input" data-mes="${armEsc(m.mesKey)}" value="${armEsc(vlDisplay)}" placeholder="R$ …" onblur="typeof armSetVendasLiq==='function'&&armSetVendasLiq('${armEsc(m.mesKey)}',this.value)" style="width:110px;text-align:right;font-size:11px;padding:4px 6px;"></td>
     <td class="right" title="Taxa ${armNfRatePctLabel()} sobre NF expedida">${armFee > 0 ? armFmtMoney(armFee) : '—'}</td>
     <td class="right" title="Armazenagem ÷ Vendas Liq">${pctArm}</td>
@@ -2806,17 +2889,66 @@ function buildArmMensalExportRows(months) {
   return out;
 }
 
+function armMensalYearOf(month) {
+  const y = String(month?.mesKey || '').slice(0, 4);
+  return /^\d{4}$/.test(y) ? y : '';
+}
+
+function armQbPadYear(months, year) {
+  const by = new Map((months || []).filter(m => armMensalYearOf(m) === year).map(m => [m.mesKey, m]));
+  const out = [];
+  for (let m = 1; m <= 12; m++) {
+    const mesKey = `${year}-${String(m).padStart(2, '0')}`;
+    out.push(by.get(mesKey) || {
+      mesKey,
+      mesLabel: armMesLabel({ mesKey }),
+      servicos: [],
+      nfRows: [],
+      _qbPlaceholder: true
+    });
+  }
+  return out;
+}
+
+function armPickMensalYear(months) {
+  const years = [...new Set(months.map(armMensalYearOf).filter(Boolean))].sort();
+  if (armIsQbrasil()) {
+    const now = String(new Date().getFullYear());
+    if (!years.includes(now)) years.push(now);
+    years.sort();
+  }
+  const sel = $arm('mensalYear');
+  const prev = (sel && sel.value) || armMensalYear;
+  const year = years.includes(prev) ? prev : (years[years.length - 1] || '');
+  armMensalYear = year;
+  if (sel) {
+    sel.innerHTML = years.map(y => `<option value="${y}">${y}</option>`).join('');
+    if (year) sel.value = year;
+  }
+  return year;
+}
+
 function renderArmMensal() {
   const empty = $arm('mensalEmpty');
   const content = $arm('mensalContent');
-  const months = armNormalizePackMonths({ months: armPack?.months || [] }).months;
-  if (!months.length) {
+  const allMonths = armNormalizePackMonths({ months: armPack?.months || [] }).months;
+  if (!allMonths.length && !armIsQbrasil()) {
     if (empty) empty.style.display = 'block';
     if (content) content.style.display = 'none';
     return;
   }
   if (empty) empty.style.display = 'none';
   if (content) content.style.display = 'block';
+
+  const year = armPickMensalYear(allMonths);
+  const yearMonths = year ? allMonths.filter(m => armMensalYearOf(m) === year) : allMonths;
+  const months = armIsQbrasil() && year ? armQbPadYear(yearMonths, year) : yearMonths;
+  const hint = document.querySelector('#arm-mensalContent .filters span');
+  if (hint) {
+    hint.textContent = armIsQbrasil()
+      ? 'Um ano de cada vez, com os 12 meses. Lança as vendas líquidas e, nos meses sem Excel, as brutas — o custo é só a taxa de saída da NF.'
+      : 'Um ano de cada vez. Os totais são só deste ano.';
+  }
 
   const totalPago = months.reduce((s, m) => s + armGetMensalPagoSemImp(m), 0);
   const totalComImp = months.reduce((s, m) => s + armGetMonthPagoComImp(m), 0);
@@ -2825,7 +2957,7 @@ function renderArmMensal() {
   const kpis = $arm('mensalKpis');
   if (kpis) {
     kpis.innerHTML = `
-      <div class="kpi"><div class="label">Meses</div><div class="value">${months.length}</div></div>
+      <div class="kpi"><div class="label">Meses</div><div class="value">${months.filter(m => !m._qbPlaceholder && (armGetVendasLiq(m) || armGetVendasBrutas(m) || armGetNfFee(m) || armGetAdicionaisSum(m))).length}</div></div>
       <div class="kpi"><div class="label">Total pago (s/ imp.)</div><div class="value">${armFmtMoney(totalPago)}</div></div>
       <div class="kpi"><div class="label">Total pago (c/ imp.)</div><div class="value">${armFmtMoney(totalComImp)}</div></div>
       <div class="kpi"><div class="label">Armazenagem (${armNfRatePctLabel()})</div><div class="value">${armFmtMoney(totalArmFee)}</div><div class="sub">Taxa NF expedida</div></div>
@@ -3483,6 +3615,7 @@ function exportArmazemWorkbook() {
 }
 
 function armClearCompanyState() {
+  armMensalYear = '';
   armFlushPendingAutosave();
   clearTimeout(armContractAutosaveTimer);
   armContractAutosaveTimer = null;
