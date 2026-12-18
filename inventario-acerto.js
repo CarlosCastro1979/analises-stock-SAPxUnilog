@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  const INVENTARIO_ACERTO_JS_VERSION = '1.2.20';
+  const INVENTARIO_ACERTO_JS_VERSION = '1.2.21';
   const INVENTARIO_ACERTO_DEPOTS = ['8', '99', '11', '22', '44'];
   const INVENTARIO_ACERTO_SHEETS = { 8: '0008', 99: '0099', 11: '0011', 22: '0022', 44: '0044' };
   const IA_SLOTS = {
@@ -45,7 +45,7 @@
     loaded: false
   };
 
-  const drills = { ia: null, irsf: null, irwf: null, irsw: null, irv: null };
+  const drills = { ia: null, irsf: null, irwf: null, irsw: null, irv: null, irss: null };
   const treeOpen = {};
   function iaTree(prefix) {
     if (!treeOpen[prefix]) treeOpen[prefix] = { cat: {}, sub: {}, dep: {}, depCat: {}, depSub: {}, cls: {}, clsCat: {}, clsSub: {} };
@@ -239,9 +239,58 @@
     return '';
   }
 
-  /** mode: acerto | sapfis | wmsfis | sapwms | validar
+  /** mode: acerto | sapfis | wmsfis | sapwms | sapsap | validar
    * Equip. profissional / MUIM e CX papelão (insumos) ficam sempre fora — não estão no SAP de stock. */
   function iaJoin(mode) {
+    if (mode === 'sapsap') {
+      const ini = iaIndex(IA.sap);
+      const fin = iaIndex(IA.sapDepois);
+      const keys = new Set([].concat(Object.keys(ini), Object.keys(fin)));
+      const out = [];
+      let excl = 0;
+      keys.forEach(function (k) {
+        const a = ini[k];
+        const b = fin[k];
+        const base = b || a;
+        if (!base) return;
+        const ean = base.EAN_norm;
+        const desc = (b && b.desc) || (a && a.desc) || '';
+        const cats = iaCatOf(ean);
+        const excluded = typeof isExcluidoDifStock === 'function' && isExcluidoDifStock(ean, base.depot, desc);
+        if (excluded) { excl++; return; }
+        const qtIni = a ? a.qt : 0;
+        const qtFin = b ? b.qt : 0;
+        const diff = qtFin - qtIni;
+        if (Math.abs(diff) < 0.0005) return;
+        const preco = (a && a.preco > 0) ? a.preco : (b && b.preco > 0) ? b.preco : 0;
+        const material = iaMaterialOf(ean, b || a);
+        out.push({
+          depot: base.depot,
+          depotSheet: INVENTARIO_ACERTO_SHEETS[base.depot] || base.depot,
+          material: material,
+          EAN_norm: ean,
+          desc: desc,
+          lote: base.lote || '',
+          cat: cats.cat,
+          subcat: cats.subcat,
+          qt_sap: qtIni,
+          qt_final: qtFin,
+          qt_wms: 0,
+          qt_fis: 0,
+          diff: diff,
+          preco: preco,
+          valor: diff * preco,
+          umb: 'UN',
+          byClassFis: {},
+          byClassWms: {},
+          _semMaterial: !material,
+          _excluded: false,
+          _estado: qtFin > 0 && qtIni === 0 ? 'Só final' : qtIni > 0 && qtFin === 0 ? 'Só início' : 'Ajuste'
+        });
+      });
+      IA.exclDropped = excl;
+      return out;
+    }
     const sapSrc = mode === 'validar' ? IA.sapDepois : IA.sap;
     const sapM = iaIndex(sapSrc);
     const wmsM = iaIndex(IA.wms);
@@ -324,6 +373,7 @@
           cat: r.cat || '',
           subcat: r.subcat || '',
           qt_sap: 0,
+          qt_final: 0,
           qt_wms: 0,
           qt_fis: 0,
           diff: 0,
@@ -339,6 +389,7 @@
       }
       const g = m[k];
       g.qt_sap += Number(r.qt_sap) || 0;
+      g.qt_final += Number(r.qt_final) || 0;
       g.qt_wms += Number(r.qt_wms) || 0;
       g.qt_fis += Number(r.qt_fis) || 0;
       g.diff += Number(r.diff) || 0;
@@ -388,6 +439,7 @@
   }
 
   function iaSides(mode) {
+    if (mode === 'sapsap') return { left: 'SAP final', right: 'SAP início', short: 'Final×Início' };
     if (mode === 'wmsfis') return { left: 'WMS', right: 'Físico', short: 'WMS×Fís' };
     if (mode === 'sapwms') return { left: 'WMS', right: 'SAP', short: 'WMS×SAP' };
     return { left: 'Físico', right: 'SAP', short: 'Fís×SAP' };
@@ -459,6 +511,7 @@
   }
 
   function iaNeed(mode) {
+    if (mode === 'sapsap') return IA.sap.length && IA.sapDepois.length;
     if (mode === 'validar') return IA.sapDepois.length && IA.fis.length;
     if (mode === 'wmsfis') return IA.wms.length && IA.fis.length;
     if (mode === 'sapwms') return IA.sap.length && IA.wms.length;
@@ -467,6 +520,7 @@
 
   function iaMissingMsg(mode) {
     if (!iaBook()) return 'Em Dados inventário, abre um inventário já gravado ou cria um novo. Cada mês fica guardado à parte.';
+    if (mode === 'sapsap') return 'Carrega o SAP início e o SAP final em Dados inventário.';
     if (mode === 'validar') return 'Carrega o SAP de depois do lançamento. O físico tem de estar em Dados do inventário.';
     if (mode === 'wmsfis') return 'Carrega o WMS início e o pós-inventário em Dados do inventário.';
     if (mode === 'sapwms') return 'Carrega o SAP início e o WMS início em Dados do inventário.';
@@ -495,7 +549,11 @@
         if (c === 'depot') return '<td><span class="badge bgray">' + r.depotSheet + '</span></td>';
         if (c === 'cat') return '<td>' + (r.cat || '—') + '</td>';
         if (c === 'sub') return '<td>' + (r.subcat || '—') + '</td>';
-        if (c === 'mat') return '<td style="font-family:var(--mono);font-size:11px">' + (r.material || '<span class="badge bwarn">Sem cód. SAP</span>') + '</td>';
+        if (c === 'mat') {
+          if (r._semMaterial || !r.material) return '<td style="color:var(--red);font-weight:700">SEM CODIGO</td>';
+          return '<td style="font-family:var(--mono);font-size:11px">' + r.material + '</td>';
+        }
+        if (c === 'final') return '<td class="num">' + fmtNum(r.qt_final) + '</td>';
         if (c === 'ean') return '<td style="font-family:var(--mono);font-size:11px">' + (r.EAN_norm || '—') + '</td>';
         if (c === 'desc') return '<td class="col-desc">' + (r.desc || '—') + '</td>';
         if (c === 'lote') return '<td style="font-family:var(--mono);font-size:11px">' + (r.lote || '—') + '</td>';
@@ -912,7 +970,12 @@
   function iaRenderSummary(prefix, rows, mode) {
     iaRenderCatTree(prefix, rows, mode);
     iaRenderDepTree(prefix, rows, mode);
-    iaRenderClassTree(prefix, rows, mode);
+    if (mode === 'sapsap') {
+      const wrap = document.getElementById(prefix + 'ClsWrap');
+      if (wrap) wrap.style.display = 'none';
+    } else {
+      iaRenderClassTree(prefix, rows, mode);
+    }
     iaRenderTop20(prefix, rows, mode);
   }
 
@@ -950,7 +1013,8 @@
     irsf: { mode: 'sapfis', cols: ['depot', 'cat', 'sub', 'mat', 'ean', 'desc', 'sap', 'fis', 'diff', 'valor'] },
     irwf: { mode: 'wmsfis', cols: ['depot', 'cat', 'sub', 'mat', 'ean', 'desc', 'wms', 'fis', 'diff', 'valor'] },
     irsw: { mode: 'sapwms', cols: ['depot', 'cat', 'sub', 'mat', 'ean', 'desc', 'sap', 'wms', 'diff', 'valor'] },
-    irv: { mode: 'validar', cols: ['depot', 'cat', 'sub', 'mat', 'ean', 'desc', 'sap', 'fis', 'diff', 'valor'] }
+    irv: { mode: 'validar', cols: ['depot', 'cat', 'sub', 'mat', 'ean', 'desc', 'sap', 'fis', 'diff', 'valor'] },
+    irss: { mode: 'sapsap', cols: ['depot', 'cat', 'sub', 'mat', 'ean', 'desc', 'sap', 'final', 'diff', 'valor'] }
   };
 
   function iaRender(prefix) {
@@ -1019,18 +1083,20 @@
       toast(iaMissingMsg(cfg.mode), 'info');
       return;
     }
-    const rows = iaFilter(iaJoin(cfg.mode), prefix).filter(function (r) { return r.material && !r._semMaterial; });
-    const skipped = iaFilter(iaJoin(cfg.mode), prefix).filter(function (r) { return r._semMaterial; }).length;
+    const rows = iaFilter(iaJoin(cfg.mode), prefix);
+    const semCodigo = rows.filter(function (r) { return r._semMaterial || !r.material; }).length;
     if (!rows.length) {
-      toast(skipped ? 'Nada exportável: ' + skipped + ' linhas sem código SAP' : 'Sem diferenças para o Excel', 'info');
+      toast('Sem diferenças para o Excel', 'info');
       return;
     }
     const exportRows = rows.map(function (r) {
       const adj = Number(r.diff) || 0;
+      const sem = !!(r._semMaterial || !r.material);
       return {
         depot: r.depot,
         depotSheet: r.depotSheet,
-        material: r.material,
+        material: sem ? 'SEM CODIGO' : r.material,
+        _semCodigo: sem,
         EAN_norm: r.EAN_norm,
         desc: r.desc || '',
         lote: r.lote || '',
@@ -1051,7 +1117,7 @@
       let msg = 'Exportado: ' + result.written + ' linhas';
       const sel = (typeof msGet === 'function' && (msGet(prefix + 'Cat').size || msGet(prefix + 'Sub').size)) || drills[prefix];
       if (sel) msg += ' (filtrado)';
-      if (skipped) msg += ' · ' + skipped + ' sem cód. SAP omitidas';
+      if (semCodigo) msg += ' · ' + semCodigo + ' sem código SAP, a vermelho (SEM CODIGO)';
       toast(msg, 'success');
     }).catch(function (e) {
       toast('Erro ao exportar: ' + (e.message || e), 'error');
@@ -1074,7 +1140,8 @@
         'Descrição': r.desc
       };
       cfg.cols.forEach(function (c) {
-        if (c === 'sap') o[labels.sap] = r.qt_sap;
+        if (c === 'sap') o[prefix === 'irss' ? 'SAP início' : labels.sap] = r.qt_sap;
+        if (c === 'final') o['SAP final'] = r.qt_final;
         if (c === 'wms') o[labels.wms] = r.qt_wms;
         if (c === 'fis') o[labels.fis] = r.qt_fis;
         if (c === 'diff') o['Diferença'] = r.diff;
@@ -1118,8 +1185,9 @@
           IA.sapDepois = iaNormSap(iaSheetRows(buf));
           IA.names.depois = name;
           iaSave('depois', name, buf);
-          toast('SAP depois do lançamento: ' + IA.sapDepois.length + ' linhas. Os resumos do inventário não foram alterados.', 'success');
+          toast('SAP final: ' + IA.sapDepois.length + ' linhas. Os resumos do inventário não foram alterados.', 'success');
           iaRender('irv');
+          iaRender('irss');
         }
         iaPaintNames();
         if (kind !== 'depois') {
@@ -1128,6 +1196,7 @@
           iaRender('irwf');
           iaRender('irsw');
         }
+        if (kind === 'sap') iaRender('irss');
   }
 
   function iaReadFile(inp, kind) {
@@ -1189,6 +1258,7 @@
     setFn('ivdWmsFn', IA.names.wms, IA.wms.length, [IA.wmsFmt, iaDepotBreakdown(IA.wms)].filter(Boolean).join(' · '));
     setFn('ivdPosFn', IA.names.pos, IA.fis.length, iaDepotBreakdown(IA.fis));
     setFn('irvSapFn', IA.names.depois, IA.sapDepois.length, iaDepotBreakdown(IA.sapDepois));
+    setFn('ivdFinalFn', IA.names.depois, IA.sapDepois.length, iaDepotBreakdown(IA.sapDepois));
     const fi = document.getElementById('ivdFiNote');
     if (fi) {
       const bits = [];
@@ -1371,7 +1441,7 @@
     }
     if (!book && work) work.dataset.book = '';
     iaPaintList();
-    ['ia', 'irsf', 'irwf', 'irsw', 'irv'].forEach(iaPaintBookLine);
+    ['ia', 'irsf', 'irwf', 'irsw', 'irv', 'irss'].forEach(iaPaintBookLine);
   }
   async function iaLoadCatalog() {
     if (typeof fetchExcelFileMeta !== 'function' || typeof fetchExcelFiles !== 'function' || typeof base64ToArrayBuffer !== 'function') return;
@@ -1476,7 +1546,7 @@
     iaPaintGate();
   }
   function iaRefreshViews() {
-    ['ia', 'irsf', 'irwf', 'irsw', 'irv'].forEach(function (p) { iaRender(p); });
+    ['ia', 'irsf', 'irwf', 'irsw', 'irv', 'irss'].forEach(function (p) { iaRender(p); });
   }
   async function iaCreateFromForm() {
     const title = String((document.getElementById('ivdNewTitle') || {}).value || '').trim();
@@ -1585,6 +1655,7 @@
 
   function iaMount() {
     const specs = [
+      { id: 'recon-invsapsap', prefix: 'irss', title: 'SAP×SAP', blurb: 'Compara o SAP início com o SAP final, depois de todos os ajustes. A diferença é o que foi lançado em SAP: quantidade e valor. O ficheiro carrega-se em Dados inventário. Equip. profissional e CX papelão ficam de fora.', excel: 'exportInventarioReportXlsx(\'irss\')', extra: '' },
       { id: 'recon-invsapfis', prefix: 'irsf', title: 'SAP vs Físico', blurb: 'O débito à Unilog só existe se o líquido físico − SAP for negativo (faltou stock no total). Se o inventário fecha a mais no físico, não há débito — mesmo com faltas pontuais noutros SKUs. Equip. profissional e CX papelão ficam de fora.', excel: 'exportInventarioReportXlsx(\'irsf\')', extra: '' },
       { id: 'recon-invwmsfis', prefix: 'irwf', title: 'WMS vs Físico', blurb: 'Comparação do que o WMS início tinha vs o físico (pós-inventário). Isto é o que a Unilog reconhece — não é a base do débito. O valor a debitar está em SAP vs Físico. Equip. profissional e CX papelão ficam de fora.', excel: 'exportInventarioReportXlsx(\'irwf\')', extra: '' },
       { id: 'recon-invsapwms', prefix: 'irsw', title: 'SAP vs WMS', blurb: 'Diferença entre o SAP início e o WMS início. Classe FI, equip. profissional e CX papelão ficam de fora (não estão no SAP de stock).', excel: 'exportInventarioReportXlsx(\'irsw\')', extra: '' },
@@ -1632,9 +1703,9 @@
   }
   function iaHead(prefix) {
     const cols = VIEW[prefix].cols;
-    const labels = { depot: 'Depósito', cat: 'Categoria', sub: 'Subcategoria', mat: 'Material', ean: 'EAN', desc: 'Descrição', lote: 'Lote', sap: 'SAP', wms: 'WMS', fis: 'Físico', diff: 'Δ qtd', valor: 'Valor' };
+    const labels = { depot: 'Depósito', cat: 'Categoria', sub: 'Subcategoria', mat: 'Material', ean: 'EAN', desc: 'Descrição', lote: 'Lote', sap: prefix === 'irss' ? 'SAP início' : 'SAP', final: 'SAP final', wms: 'WMS', fis: 'Físico', diff: 'Δ qtd', valor: 'Valor' };
     return cols.map(function (c) {
-      const num = ['sap', 'wms', 'fis', 'diff', 'valor'].includes(c) ? ' class="num"' : '';
+      const num = ['sap', 'final', 'wms', 'fis', 'diff', 'valor'].includes(c) ? ' class="num"' : '';
       return '<th' + num + '>' + labels[c] + '</th>';
     }).join('');
   }
@@ -1699,11 +1770,11 @@
     drills[prefix || 'ia'] = null;
     iaRender(prefix || 'ia');
   };
-  ['ia', 'irsf', 'irwf', 'irsw', 'irv'].forEach(function (p) {
+  ['ia', 'irsf', 'irwf', 'irsw', 'irv', 'irss'].forEach(function (p) {
     global['renderInv_' + p] = function () { iaRender(p); };
   });
   global.syncInventarioAcertoNav = function () {
-    iaShowDfb(['it-inv-dados', 'it-inventario-acerto', 'it-inv-sf', 'it-inv-wf', 'it-inv-sw', 'it-inv-val', 'it-acerto-sem-valor']);
+    iaShowDfb(['it-inv-dados', 'it-inv-ss', 'it-inventario-acerto', 'it-inv-sf', 'it-inv-wf', 'it-inv-sw', 'it-inv-val', 'it-acerto-sem-valor']);
     const limpeza = document.getElementById('it-limpeza-deposito');
     if (limpeza) limpeza.style.display = '';
   };
