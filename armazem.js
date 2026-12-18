@@ -956,12 +956,24 @@ function armBuildMonthFromDraft(draft, nfUploadRows, pack) {
       armRecalcMonthTotals(month);
     }
   }
+  armKeepManualVendasLiq(month, prevMonth);
+  return month;
+}
+
+/** Vendas líquidas são lançadas à mão. Um Excel ou uma gravação só com a bruta não as apaga. */
+function armKeepManualVendasLiq(month, prev) {
+  if (!month || !prev) return month;
+  if (armGetVendasLiq(month) || !armGetVendasLiq(prev)) return month;
+  month.vendasLiq = armGetVendasLiq(prev);
+  if (prev.vendasLiqUpdatedAt) month.vendasLiqUpdatedAt = prev.vendasLiqUpdatedAt;
   return month;
 }
 
 function armPutMonthInPack(pack, month) {
   pack.version = 3;
   pack.updatedAt = new Date().toISOString();
+  const prev = (pack.months || []).find(m => m.mesKey === month.mesKey);
+  armKeepManualVendasLiq(month, prev);
   const others = (pack.months || []).filter(m => m.mesKey !== month.mesKey);
   pack.months = [...others, month].sort((a, b) => String(a.mesKey).localeCompare(String(b.mesKey)));
 }
@@ -2302,9 +2314,7 @@ function mergeArmPack(prev, next) {
   });
   next.months = (next.months || []).map(m => {
     const prevM = prevByKey.get(m.mesKey);
-    if (prevM && armGetVendasLiq(prevM) && !armGetVendasLiq(m)) {
-      return { ...m, vendasLiq: prevM.vendasLiq, vendasLiqUpdatedAt: prevM.vendasLiqUpdatedAt || '' };
-    }
+    if (prevM) armKeepManualVendasLiq(m, prevM);
     return m;
   });
   next.months.forEach(m => {
