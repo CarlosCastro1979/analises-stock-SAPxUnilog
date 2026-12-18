@@ -2459,6 +2459,11 @@ function sortTh(tableId, col, label, cls) {
   return `<th class="sortable ${cls || ''} ${sorted}" onclick="armDoSort('${tableId}','${col}')">${label}<span class="sort-ind">${ind}</span></th>`;
 }
 
+/** Visão mensal: cabeçalho sem ordenação. Os meses ficam sempre Jan–Dez, agrupados por ano. */
+function armMensalTh(label, cls) {
+  return `<th class="no-sort ${cls || ''}">${label}</th>`;
+}
+
 const ARM_MENSAL_COLS = 13;
 
 function armEnsureTableCols(table, nCols) {
@@ -2827,45 +2832,8 @@ function renderArmMensal() {
       <div class="kpi"><div class="label">Adicionais</div><div class="value">${armFmtMoney(totalAdicionais)}</div></div>`;
   }
 
-  const mensalSort = armSorts.mensal;
-  const groupByYear = !mensalSort || mensalSort.col === 'mesKey' || mensalSort.col === 'mesLabel';
-  const rows = armApplySort(months, 'mensal', {
-    mesKey: r => r.mesKey,
-    mesLabel: r => armMesLabel(r),
-    vendasBrutas: r => armGetVendasBrutas(r),
-    vendasLiq: r => armGetVendasLiq(r) ?? -1,
-    armazenagemFee: r => armGetNfFee(r),
-    pctArmazenagemVl: r => {
-      const vl = armGetVendasLiq(r);
-      const a = armGetNfFee(r);
-      return vl > 0 && a >= 0 ? a / vl : -1;
-    },
-    adicionais: r => armGetAdicionaisSum(r),
-    pctAdicionaisVl: r => {
-      const vl = armGetVendasLiq(r);
-      const a = armGetAdicionaisSum(r);
-      return vl > 0 && a >= 0 ? a / vl : -1;
-    },
-    pagoSemImp: r => armGetMensalPagoSemImp(r),
-    pctVendasLiq: r => {
-      const vl = armGetVendasLiq(r);
-      const p = armGetMensalPagoSemImp(r);
-      return vl > 0 && p >= 0 ? p / vl : -1;
-    },
-    impostos: r => armGetMonthImpostos(r),
-    pagoComImp: r => armGetMonthPagoComImp(r),
-    pctVendasLiqCom: r => {
-      const vl = armGetVendasLiq(r);
-      const t = armGetMonthPagoComImp(r);
-      return vl > 0 && t >= 0 ? t / vl : -1;
-    },
-    pctVendasBrutasCom: r => {
-      const vb = armGetVendasBrutas(r);
-      const t = armGetMonthPagoComImp(r);
-      return vb > 0 && t >= 0 ? t / vb : -1;
-    }
-  });
-  const displayRows = buildArmMensalDisplayRows(rows, groupByYear);
+  const rows = [...months].sort((a, b) => String(a.mesKey).localeCompare(String(b.mesKey)));
+  const displayRows = buildArmMensalDisplayRows(rows, true);
 
   const body = $arm('mensalBody');
   const thead = $arm('mensalHead');
@@ -2874,19 +2842,19 @@ function renderArmMensal() {
 
   if (thead) {
     thead.innerHTML = `
-      ${sortTh('mensal', 'mesLabel', 'Mês')}
-      ${sortTh('mensal', 'vendasBrutas', 'Vendas Brutas', 'right')}
-      ${sortTh('mensal', 'vendasLiq', 'Vendas Liq', 'right')}
-      ${sortTh('mensal', 'armazenagemFee', `Armazenagem (${armNfRatePctLabel()})`, 'right')}
-      ${sortTh('mensal', 'pctArmazenagemVl', '% arm. s/ vendas liq', 'right')}
-      ${sortTh('mensal', 'adicionais', 'Adicionais', 'right')}
-      ${sortTh('mensal', 'pctAdicionaisVl', '% adic. s/ vendas liq', 'right')}
-      ${sortTh('mensal', 'pagoSemImp', 'Pago (s/ imp.)', 'right')}
-      ${sortTh('mensal', 'pctVendasLiq', '% s/ vendas liq', 'right')}
-      ${sortTh('mensal', 'impostos', 'Impostos', 'right')}
-      ${sortTh('mensal', 'pagoComImp', 'Total pago (c/ imp.)', 'right')}
-      ${sortTh('mensal', 'pctVendasLiqCom', '% c/ imp. s/ vendas liq', 'right')}
-      ${sortTh('mensal', 'pctVendasBrutasCom', '% c/ imp. s/ vendas brutas', 'right')}`;
+      ${armMensalTh('Mês')}
+      ${armMensalTh('Vendas<br>Brutas', 'right')}
+      ${armMensalTh('Vendas<br>Líq.', 'right')}
+      ${armMensalTh(`Armazenagem<br>(${armNfRatePctLabel()})`, 'right')}
+      ${armMensalTh('% arm.<br>s/ vendas líq.', 'right')}
+      ${armMensalTh('Adicionais', 'right')}
+      ${armMensalTh('% adic.<br>s/ vendas líq.', 'right')}
+      ${armMensalTh('Pago<br>(s/ imp.)', 'right')}
+      ${armMensalTh('% s/<br>vendas líq.', 'right')}
+      ${armMensalTh('Impostos', 'right')}
+      ${armMensalTh('Total pago<br>(c/ imp.)', 'right')}
+      ${armMensalTh('% c/ imp.<br>s/ vendas líq.', 'right')}
+      ${armMensalTh('% c/ imp.<br>s/ vendas brutas', 'right')}`;
   }
 
   if (body) {

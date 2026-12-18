@@ -406,6 +406,10 @@ tr.occ-product-row--opt+tr.occ-moves-sub td{background:#fffbeb;}
 #page-armazem .tbl-wrap{max-height:520px;overflow:auto;border:1px solid var(--border);border-radius:8px;}
 #page-armazem .tbl-wrap table{width:100%;border-collapse:collapse;font-size:12px;background:#fff;}
 #page-armazem table.arm-sort-table{table-layout:fixed;}
+#armMensalTable thead th{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word;line-height:1.25;vertical-align:bottom;letter-spacing:.02em;cursor:default;}
+#armMensalTable thead th .sort-ind{white-space:nowrap;}
+#arm-mensalKpis .kpi{overflow:visible;}
+#arm-mensalKpis .kpi .label,#arm-mensalKpis .kpi .sub{white-space:normal;overflow-wrap:break-word;line-height:1.3;}
 #page-armazem .tbl-wrap th{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);color:var(--muted);font-weight:600;font-size:10px;text-transform:uppercase;position:sticky;top:0;background:#fff;z-index:1;}
 #page-armazem .tbl-wrap th.right,#page-armazem .tbl-wrap th.num{text-align:right;}
 #page-armazem .tbl-wrap td{padding:8px 10px;border-bottom:1px solid var(--bg4);vertical-align:top;}
@@ -596,7 +600,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.174 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.175 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2227,7 +2231,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.174 — SAP final e acerto completo:</strong> campo SAP final em Dados inventário e análise SAP×SAP (início contra final). O Excel de acerto leva GN52 e CENTRO DFSP no cabeçalho e inclui as linhas sem código, a vermelho, com SEM CODIGO.
+        <strong>Atualização v1.8.175 — Visão mensal:</strong> os cabeçalhos partem a linha para se lerem por inteiro, e os meses ficam sempre por ano, de janeiro a dezembro, sem ordenação.
+        <br><strong>Atualização v1.8.174 — SAP final e acerto completo:</strong> campo SAP final em Dados inventário e análise SAP×SAP (início contra final). O Excel de acerto leva GN52 e CENTRO DFSP no cabeçalho e inclui as linhas sem código, a vermelho, com SEM CODIGO.
         <br><strong>Atualização v1.8.173 — Inventários por mês:</strong> cada inventário fica gravado com título, mês e ano. Dá para abrir um novo, consultar ou editar um anterior e eliminar (pede sempre confirmação). Os resumos ganham a visão por classe da Unilog, ao lado da visão por depósito.
         <br><strong>Atualização v1.8.172 — Excel de acerto:</strong> o sombreado das linhas «criar em SAP» deixa de partir a folha de estilos, por isso o ficheiro volta a abrir com cabeçalho, bordas, cores e números formatados.
         <br><strong>Atualização v1.8.171 — WMS início dual:</strong> o stock WMS inicial aceita ocupação Unilog ou o mesmo ficheiro Zion do pós-inventário (aba Exportação Zion WMS).
@@ -11106,7 +11111,7 @@ function applyResizable(){scheduleColResize();}
   }
   load('fretes.js', 'v=1.8.169', function () {
     loadInventarioAcerto();
-    load('armazem.js', 'v=1.0.44', function () {
+    load('armazem.js', 'v=1.0.45', function () {
       load('total-brasil.js', 'v=1.0.2');
       load('insumos.js', 'v=1.0.2', bootApp, bootApp);
     }, function () {
