@@ -600,7 +600,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.177 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.178 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2231,7 +2231,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.177 — Ajustes e vendas líquidas por empresa:</strong> os ajustes de cobrança da DFB (82 CT-e, devoluções e anomalias SAP) deixam de entrar na Q-Brasil. Gravar um mês que só tem venda bruta mantém a venda líquida lançada à mão.
+        <strong>Atualização v1.8.178 — Mínimo e TDE no esperado:</strong> o frete mínimo e a TDE entram no esperado. Os adicionais válidos ficam só com devoluções e reentregas aceites. A validação manual que não é devolução nem reentrega, e a diferença normal até R$ 3, continuam na reconciliação em outros aceites.
+        <br><strong>Atualização v1.8.177 — Ajustes e vendas líquidas por empresa:</strong> os ajustes de cobrança da DFB (82 CT-e, devoluções e anomalias SAP) deixam de entrar na Q-Brasil. Gravar um mês que só tem venda bruta mantém a venda líquida lançada à mão.
         <br><strong>Atualização v1.8.176 — Q-Brasil e totais do ano:</strong> a Visão mensal da Q-Brasil mostra os 12 meses para lançar vendas líquidas e, sem Excel, as brutas — o custo é só a taxa de saída da NF. Os transportes filtram um ano de cada vez. O mês em curso sai do Total Custo Unilog e do Total Brasil. Um ficheiro Q-Brasil com vários meses reparte cada CT-e pelo mês da data. A Q-Brasil conta o mês por inteiro e deixa de mostrar B2C.
         <br><strong>Atualização v1.8.175 — Visão mensal:</strong> os cabeçalhos partem a linha para se lerem por inteiro, e os meses ficam sempre por ano, de janeiro a dezembro, sem ordenação.
         <br><strong>Atualização v1.8.174 — SAP final e acerto completo:</strong> campo SAP final em Dados inventário e análise SAP×SAP (início contra final). O Excel de acerto leva GN52 e CENTRO DFSP no cabeçalho e inclui as linhas sem código, a vermelho, com SEM CODIGO.
@@ -2477,7 +2478,7 @@ select.cad-inp{cursor:pointer;}
               <thead><tr>
                 <th>Nota Fiscal</th><th>Cliente</th><th>Transportador</th><th>Nº CT-e</th><th>Pago por CT-e</th>
                 <th class="right">Qtd CT-e</th><th class="right">Valor NF</th><th class="right">Total pago</th>
-                <th class="right">Esperado (6%+imp.)</th><th class="right">Excesso</th><th class="right">% pago</th><th>Estado NF</th>
+                <th class="right">Esperado</th><th class="right">Excesso</th><th class="right">% pago</th><th>Estado NF</th>
                 <th>Motivo</th>
                 <th class="no-sort">OK</th><th class="no-sort">KO</th>
               </tr></thead>
@@ -11159,7 +11160,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.2.21');
     });
   }
-  load('fretes.js', 'v=1.8.177', function () {
+  load('fretes.js', 'v=1.8.178', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.47', function () {
       load('total-brasil.js', 'v=1.0.3');

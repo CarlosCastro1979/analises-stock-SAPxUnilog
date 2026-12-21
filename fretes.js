@@ -1408,9 +1408,9 @@ const NF_COLUMNS = [
   { key: 'valorDiff', label: 'Δ SAP', type: 'number', right: true, title: 'Diferença valor SAP − Unilog' },
   { key: 'nCte', label: 'Qtd CT-e', type: 'number', right: true, title: 'Quantidade de CT-e para esta NF/cobrança (col. E do Excel Unilog)' },
   { key: 'pago', label: 'Pago', type: 'number', right: true },
-  { key: 'esperado', label: 'Esperado (6%+imp.)', type: 'number', right: true },
-  { key: 'aceite', label: 'Válido', type: 'number', right: true, title: 'Adicional válido: frete mínimo, TDE com impostos, devolução responsabilidade Delta. Fora da diferença.' },
-  { key: 'diff', label: 'Não esperado', type: 'number', right: true, title: 'Pago − esperado (6% + impostos) − adicionais válidos. Não é Δ SAP vs Unilog.' },
+  { key: 'esperado', label: 'Esperado', type: 'number', right: true, title: '6% da NF com impostos, mais frete mínimo e TDE quando se aplicam.' },
+  { key: 'aceite', label: 'Válido', type: 'number', right: true, title: 'Excedente aceite nesta NF. O cartão de adicionais soma só devolução e reentrega. Mínimo e TDE já estão no esperado.' },
+  { key: 'diff', label: 'Não esperado', type: 'number', right: true, title: 'Pago − esperado (6% + impostos, mínimo e TDE) − valor aceite. Não é Δ SAP vs Unilog.' },
   { key: 'pct', label: '% pago', type: 'number', right: true },
   { key: 'status', label: 'Estado', type: 'status' },
   { key: 'custoOk', label: 'OK', type: 'number', right: true, title: 'Custo adicional válido — sai do não esperado.' },
@@ -1428,7 +1428,7 @@ const SUB_COLUMNS = [
   { key: 'valorDiff', label: 'Δ SAP', type: 'number', right: true },
   { key: 'pago', label: 'Pago', type: 'number', right: true },
   { key: 'esperado', label: 'Esperado', type: 'number', right: true },
-  { key: 'aceite', label: 'Válido', type: 'number', right: true, title: 'Adicional válido: frete mínimo, TDE, devolução Delta, validação manual.' },
+  { key: 'aceite', label: 'Válido', type: 'number', right: true, title: 'Adicional válido: devolução ou reentrega aceite. O mínimo e a TDE já estão no esperado.' },
   { key: 'diff', label: 'Não esperado', type: 'number', right: true, title: 'Pago − esperado − adicionais válidos.' },
   { key: 'pct', label: '% pago', type: 'number', right: true },
   { key: 'custoOk', label: 'OK', type: 'number', right: true, title: 'Custo adicional válido — sai do não esperado.' },
@@ -1455,7 +1455,7 @@ const MONTH_COLUMNS = [
   { key: 'totalNF', label: 'NFs', type: 'number', right: true },
   { key: 'totalValorNF', label: 'Faturação', type: 'number', right: true },
   { key: 'totalPago', label: 'Pago', type: 'number', right: true },
-  { key: 'totalEsperado', label: 'Esperado (6%+imp.)', type: 'number', right: true },
+  { key: 'totalEsperado', label: 'Esperado', type: 'number', right: true, title: '6% com impostos, mais frete mínimo e TDE.' },
   { key: 'excesso', label: 'Excesso', type: 'number', right: true },
   { key: 'pctPagoSobreNF', label: '% pago/NF', type: 'number', right: true },
   { key: 'qtd_fix165', label: 'Sobr. R$165', type: 'number', right: true },
@@ -5530,7 +5530,9 @@ function settleAceite(rec) {
   rec.aceiteDevDelta = devDelta;
   rec.aceiteManual = manual;
   rec.aceiteDesconto = 0;
-  rec.aceite = min + tde + devDelta + manual;
+  // Mínimo e TDE fazem parte do esperado. O válido da linha é só o que ficou aceite além disso.
+  rec.esperado = base + min + tde;
+  rec.aceite = devDelta + manual;
   // OK / Delta fica em adicionais válidos (assumido). Culpa Unilog e o que
   // ainda ninguém assumiu ficam no não esperado até a Unilog validar a NF ou
   // o CT-e — aí saem da lista e entram nos ajustes. O crédito do boleto já
@@ -5538,7 +5540,7 @@ function settleAceite(rec) {
   rec.ajusteDevolvido = 0;
   rec.ajusteDevOficial = false;
   const refund = Math.max(0, remain - manual);
-  rec.diff = raw - rec.aceite;
+  rec.diff = raw - min - tde - rec.aceite;
   const deltaNote = ' Responsabilidade Delta — o excedente conta como custo válido, fora da diferença.';
   const okMark = ' Validado manualmente — ';
   const koMark = ' KO — a reclamar Unilog';
@@ -5621,6 +5623,7 @@ function applyCobrancaAjustes(rec) {
     rec.aceiteDevDelta = 0;
     rec.aceiteManual = 0;
     rec.aceiteDesconto = 0;
+    if (rec.esperadoBase != null) rec.esperado = rec.esperadoBase;
     rec.ajusteDevolvido = 0;
     rec.ajusteDevOficial = false;
     rec.custoOk = 0;
@@ -5637,6 +5640,7 @@ function applyCobrancaAjustes(rec) {
     rec.aceiteDesconto = num(rec.pago);
     rec.diff = 0;
     rec.aceite = 0;
+    if (rec.esperadoBase != null) rec.esperado = rec.esperadoBase;
     rec.aceiteMin = 0;
     rec.aceiteTde = 0;
     rec.aceiteDevDelta = 0;
@@ -5941,7 +5945,10 @@ function computeSummary(list, fileName) {
   const totalPago = billed.reduce((s, x) => s + x.pago, 0);
   const totalValorNF = billed.reduce((s, x) => s + x.valorNF, 0);
   const totalEsperado = billed.reduce((s, x) => s + x.esperado, 0);
-  const totalAceite = billed.reduce((s, x) => s + num(x.aceite), 0);
+  const totalAceite = billed.reduce((s, x) => s + aceiteAdicionalOf(x), 0);
+  const aceiteDevLista = billed.reduce((s, x) => s + (nfIsDevolucaoLista(x) ? aceiteAdicionalOf(x) : 0), 0);
+  const aceiteReentrega = billed.reduce((s, x) => s + (nfIsReentrega(x) ? aceiteAdicionalOf(x) : 0), 0);
+  const aceiteOutros = billed.reduce((s, x) => s + Math.max(0, num(x.aceite) - aceiteAdicionalOf(x)), 0);
   const excessoBruto = billed.reduce((s, x) => s + num(x.diff), 0);
   let ajusteDevOficial = 0, ajusteDevExtra = 0;
   let excessoUnilog = 0, excessoAberto = 0, qzDupNaoEsperado = 0, nPorApurar = 0, difNormal = 0, difOutraLista = 0;
@@ -6044,7 +6051,7 @@ function computeSummary(list, fileName) {
     excessoPositivo, deficit, excessoPct: totalEsperado ? excesso / totalEsperado : 0,
     periodoInicio, periodoFim, byStatus, excessoByStatus, pagoByStatus,
     nUnicoCte, nMultiplosCte, nValorMismatch, nSapMatched, nSapMissing,
-    nFreteMin, freteMinExtra, totalAceite: totalAceite + difNormal, difNormal,
+    nFreteMin, freteMinExtra, totalAceite, difNormal, aceiteDevLista, aceiteReentrega, aceiteOutros,
     aceiteMin, aceiteTde, aceiteDevDelta, aceiteManual, aceiteDesconto, nDevDelta, nDevDeltaCte, nTde, nValidado,
     nOneAbove, excessoOne, nMultiAbove, excessoMulti,
     nExclCobranca: excluded.length, exclPago, nExclCte,
@@ -6077,6 +6084,13 @@ function reentregaCtesOf(x) {
 
 function nfIsReentrega(x) {
   return reentregaCtesOf(x).length > 0;
+}
+
+/** Adicional válido: só devolução ou reentrega com custo aceite. Mínimo e TDE ficam no esperado. */
+function aceiteAdicionalOf(x) {
+  if (!x || isForaCobranca(x)) return 0;
+  if (!nfIsReentrega(x) && !nfIsDevolucaoLista(x)) return 0;
+  return num(x.aceiteDevDelta) + num(x.aceiteManual);
 }
 
 function reentregaPagoOf(x) {
@@ -6169,7 +6183,7 @@ function valoresPorCobrarUnilog(list = currentNFs) {
     tde.forEach(x => {
       const base = fteTdeDe(x);
       const g = base * CTE_TAX_GROSSUP;
-      const extra = Math.abs(num(x.aceiteTde) || Math.max(0, num(x.pago) - num(x.esperado)));
+      const extra = Math.abs(num(x.aceiteTde) || Math.max(0, num(x.pago) - num(x.esperadoBase != null ? x.esperadoBase : x.esperado)));
       if (Math.abs(extra - g) <= Math.abs(extra - base)) nearGross++;
       else nearNet++;
     });
@@ -6336,7 +6350,7 @@ function monthExportRowFull(m, label) {
     'NFs': m.totalNF,
     'Faturação': m.totalValorNF,
     'Pago': m.totalPago,
-    'Esperado (6%+imp.)': m.totalEsperado,
+    'Esperado': m.totalEsperado,
     'Excesso': m.excesso,
     '% pago/NF': m.pctPagoSobreNF,
     'Excesso % vs esperado': m.excessoPct,
@@ -6383,7 +6397,7 @@ function buildMonthlyExportRows(rows) {
     'NFs': r['NFs'],
     'Faturação': r['Faturação'],
     'Pago': r['Pago'],
-    'Esperado (6%+imp.)': r['Esperado (6%+imp.)'],
+    'Esperado': r['Esperado'],
     'Excesso': r['Excesso'],
     '% pago/NF': r['% pago/NF'],
     'Sobretaxa TDE': r['Sobretaxa TDE'],
@@ -6599,7 +6613,7 @@ function nfExportRow(x) {
     'UF destino': x.freteMinUf || x.uf || '',
     'Frete mínimo': x.freteMin ? 'Sim' : 'Não',
     'A mais frete mínimo': x.freteMinExtra || 0,
-    'Esperado (6%+imp.)': x.esperado,
+    'Esperado': x.esperado,
     'Adicional válido': x.aceite || 0,
     'Validação': nfVerdictLabel(effectiveVerdictForNf(x.nf, x.temDevolucao, x)),
     'Observação validação': getNfOk(x.nf)?.nota || '',
@@ -6815,8 +6829,9 @@ function exportFullWorkbook() {
     ['Faturação (valor total NFs)', s.totalValorNF],
     ['Total pago (frete)', s.totalPago],
     ['% pago sobre NFs', s.pctPagoSobreNF],
-    ['Esperado (6%+imp.)', s.totalEsperado],
-    ['Adicionais válidos', s.totalAceite || 0],
+    ['Esperado (6% + impostos, mínimo e TDE)', s.totalEsperado],
+    ['Adicionais válidos (devoluções e reentregas)', s.totalAceite || 0],
+    ['Outros aceites', s.aceiteOutros || 0],
     ['Diferença normal (abaixo de R$ 3)', s.difNormal || 0],
     ['Diferença ainda em aberto (bruto)', s.excessoBruto != null ? s.excessoBruto : s.excesso],
     ['Unilog por validar (ainda não entrou nos ajustes)', s.porAprovarUnilog || 0],
@@ -7348,7 +7363,7 @@ function renderAll() {
     } else if (cteAnalysisSource === 'quinzenal') {
       warnEl.style.display = 'block';
       warnEl.className = 'data-warn';
-      warnEl.innerHTML = '<strong>Análise a partir dos quinzenais B2B:</strong> esperado = 6% da NF com impostos 11,25% (gross-up Unilog). Frete mínimo, TDE (R$ 165 até outubro/2026, R$ 300 desde novembro, já com impostos) e devoluções com responsabilidade Delta ficam em adicionais válidos e não entram na diferença. '
+      warnEl.innerHTML = '<strong>Análise a partir dos quinzenais B2B:</strong> esperado = 6% da NF com impostos 11,25% (gross-up Unilog), mais frete mínimo e TDE (R$ 165 até outubro/2026, R$ 300 desde novembro, já com impostos). Os adicionais válidos são só devoluções e reentregas aceites. '
         + 'ZFACT continua a alimentar anomalias SAP.';
     } else {
       warnEl.style.display = 'none';
@@ -7364,8 +7379,8 @@ function renderAll() {
     <div class="kpi" title="O que a Unilog debitou, cada CT-e uma vez. Transferências nunca pagas ficam de fora.">
       <div class="label">Débito Unilog</div><div class="value">${fmtMoney(debito)}</div>
       <div class="sub">${s.totalNF} NF · cada CT-e uma vez · faturação ${fmtMoney(s.totalValorNF)}</div></div>
-    <div class="kpi"><div class="label">Esperado (6%+imp.)</div><div class="value">${fmtMoney(s.totalEsperado)}</div><div class="sub">1 CT-e por NF</div></div>
-    <div class="kpi"><div class="label">Adicionais válidos</div><div class="value">${fmtMoney(s.totalAceite || 0)}</div><div class="sub">mín ${fmtMoney(s.aceiteMin || 0)} · TDE ${fmtMoney(s.aceiteTde || 0)} · Delta ${fmtMoney(s.aceiteDevDelta || 0)} · validado ${fmtMoney(s.aceiteManual || 0)} · normal ${fmtMoney(s.difNormal || 0)}</div></div>
+    <div class="kpi" title="6% da NF com impostos, mais frete mínimo e TDE."><div class="label">Esperado</div><div class="value">${fmtMoney(s.totalEsperado)}</div><div class="sub">6% + impostos · mínimo ${fmtMoney(s.aceiteMin || 0)} · TDE ${fmtMoney(s.aceiteTde || 0)}</div></div>
+    <div class="kpi" title="Só devoluções e reentregas com custo aceite."><div class="label">Adicionais válidos</div><div class="value">${fmtMoney(s.totalAceite || 0)}</div><div class="sub">devolução ${fmtMoney(s.aceiteDevLista || 0)} · reentrega ${fmtMoney(s.aceiteReentrega || 0)}</div></div>
     <div class="kpi flag" title="Unilog ainda sem validar, mais o CT-e cobrado nas duas quinzenas. NF sem decisão ficam no cartão ao lado.">
       <div class="label">Não esperado</div><div class="value">${fmtMoney(s.naoEsperado)}</div>
       <div class="sub">Unilog por validar ${fmtMoney(s.porAprovarUnilog || 0)} · duplicados ${fmtMoney(s.qzDupNaoEsperado || 0)}</div></div>
@@ -7433,7 +7448,8 @@ function renderAll() {
   const apEq = num(s.naoAssumido);
   const outra = num(s.difOutraLista);
   const esquerda = debito + dup - num(s.ajusteCobranca);
-  const direita = num(s.totalEsperado) + num(s.totalAceite) + naoEsp + apEq + outra;
+  const outrosAceites = num(s.aceiteOutros) + num(s.difNormal);
+  const direita = num(s.totalEsperado) + num(s.totalAceite) + outrosAceites + naoEsp + apEq + outra;
   const bate = Math.abs(esquerda - direita) < 0.05;
   const gapCredito = Math.abs(apLista - apEq) > 1;
   const notaCredito = gapCredito
@@ -7444,7 +7460,7 @@ function renderAll() {
     : '';
   if (reconcileBox) reconcileBox.innerHTML = `
     <div class="reconcile">
-      <strong>Reconciliação:</strong> Débito Unilog ${fmtMoney(debito)} + Duplicados ${fmtMoney(dup)} − Ajustes ${fmtMoney(s.ajusteCobranca)} = Esperado ${fmtMoney(s.totalEsperado)} + Adicionais válidos ${fmtMoney(s.totalAceite || 0)} + Não esperado ${fmtMoney(naoEsp)} + Responsabilidade por apurar ${fmtMoney(apEq)}${Math.abs(outra) > 0.5 ? ` + Devoluções/reentregas ${fmtMoney(outra)}` : ''}
+      <strong>Reconciliação:</strong> Débito Unilog ${fmtMoney(debito)} + Duplicados ${fmtMoney(dup)} − Ajustes ${fmtMoney(s.ajusteCobranca)} = Esperado ${fmtMoney(s.totalEsperado)} + Adicionais válidos ${fmtMoney(s.totalAceite || 0)}${Math.abs(outrosAceites) > 0.5 ? ` + Outros aceites ${fmtMoney(outrosAceites)}` : ''} + Não esperado ${fmtMoney(naoEsp)} + Responsabilidade por apurar ${fmtMoney(apEq)}${Math.abs(outra) > 0.5 ? ` + Devoluções/reentregas ${fmtMoney(outra)}` : ''}
       <div class="eq">
         <span class="chip ok"><strong>${fmtMoney(debito)}</strong> débito</span>
         <span>+</span>
@@ -7456,6 +7472,7 @@ function renderAll() {
         <span>+</span>
         <span class="chip">${fmtMoney(s.totalAceite || 0)} válidos</span>
         <span>+</span>
+        ${Math.abs(outrosAceites) > 0.5 ? `<span class="chip">${fmtMoney(outrosAceites)} outros aceites</span><span>+</span>` : ''}
         <span class="chip pos">${fmtMoney(naoEsp)} não esperado</span>
         <span>+</span>
         <span class="chip">${fmtMoney(apEq)} por apurar</span>
@@ -7913,7 +7930,7 @@ function overchargeExportRows(list) {
       'Qtd CT-e': r.nCte,
       'Valor NF': r.valorNF,
       'Total pago': r.pago,
-      'Esperado (6%+imp.)': r.esperado,
+      'Esperado': r.esperado,
       'Excesso': r.excesso,
       '% pago': r.pct,
       'CT-e em 2 quinzenas': r.qzDup,
@@ -8613,7 +8630,7 @@ function exportUnilogClaimWorkbook() {
       'Transportador': x.transportador || '',
       'Modalidade': x.modalidade || '',
       'Pago': x.pago,
-      'Esperado (6%+imp.)': x.esperado,
+      'Esperado': x.esperado,
       'Não esperado': x.diff,
       'Validação': nfVerdictLabel(nfVerdictOf(e) || effectiveVerdictForNf(x.nf, x.temDevolucao, x)),
       'Observação': e?.nota || '',
@@ -8702,7 +8719,7 @@ const DEV_EXP_COLUMNS = [
   { key: 'ctesTxt', label: 'CT-e (pago)', type: 'string' },
   { key: 'nCte', label: 'Qtd CT-e', type: 'number', right: true },
   { key: 'pago', label: 'Total pago', type: 'number', right: true },
-  { key: 'esperado', label: 'Esperado (6%+imp.)', type: 'number', right: true },
+  { key: 'esperado', label: 'Esperado', type: 'number', right: true, title: '6% com impostos, mais frete mínimo e TDE.' },
   { key: 'aceiteDevDelta', label: 'Válido', type: 'number', right: true, title: 'Excedente com responsabilidade Delta — fora da diferença' },
   { key: 'diff', label: 'Não esperado', type: 'number', right: true, title: 'Pago − esperado − adicionais válidos' },
   { key: 'respLabel', label: 'Responsabilidade', type: 'string' },
@@ -8784,7 +8801,7 @@ function devExpExportRows(list) {
       'CT-e (pago)': (x.ctes || []).map(c => `${c.numCte || '-'}: ${num(c.pago).toFixed(2)}${c.devolucao ? ' (dev.)' : ''}`).join('; '),
       'Qtd CT-e': r.nCte,
       'Total pago': r.pago,
-      'Esperado (6%+imp.)': r.esperado,
+      'Esperado': r.esperado,
       'Excesso': r.diff,
       'Responsabilidade': r.respLabel,
       'Nota': r.nota,
@@ -9428,7 +9445,7 @@ function toggleDetail(tr, x) {
   }).join('');
   const valHead = multi ? '<th>Validação</th>' : '';
   const motivoHead = '<th>Motivo</th>';
-  const costLine = `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">Esperado ${fmtMoney(x.esperado)} · Válido ${fmtMoney(x.aceite || 0)}${x.aceite > 0.005 ? ` (mín ${fmtMoney(x.aceiteMin || 0)} · TDE ${fmtMoney(x.aceiteTde || 0)} · dev. Delta ${fmtMoney(x.aceiteDevDelta || 0)} · validado ${fmtMoney(x.aceiteManual || 0)})` : ''} · Não esperado <span style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)}</span></p>`;
+  const costLine = `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">Esperado ${fmtMoney(x.esperado)}${(num(x.aceiteMin) > 0.005 || num(x.aceiteTde) > 0.005) ? ` (6% ${fmtMoney(x.esperadoBase)} · mín ${fmtMoney(x.aceiteMin || 0)} · TDE ${fmtMoney(x.aceiteTde || 0)})` : ''} · Válido ${fmtMoney(x.aceite || 0)}${x.aceite > 0.005 ? ` (dev./reentrega ${fmtMoney(x.aceiteDevDelta || 0)} · validado ${fmtMoney(x.aceiteManual || 0)})` : ''} · Não esperado <span style="color:${x.diff > 0.5 ? '#b3261e' : (x.diff < -0.5 ? '#555' : 'inherit')}">${fmtMoney(x.diff)}</span></p>`;
   const summaryExtra = x.nCte === 1
     ? costLine
     : `<p style="margin:0 0 8px;font-size:11px;color:var(--muted);">${x.nCte} CT-e · Total pago ${fmtMoney(x.pago)} (${fmtPct(x.pct)} da NF).</p>${costLine}`;
@@ -13144,6 +13161,8 @@ window.FretesDebug = {
     });
     const meiaOk = nfIsReentrega(recMeia) && !nfIsOverchargeSuspect(recMeia) && !nfSemDecisao(recMeia)
       && recMeia.aceiteTde > 180 && recMeia.aceiteTde < 190
+      && Math.abs(recMeia.esperado - (recMeia.esperadoBase + recMeia.aceiteMin + recMeia.aceiteTde)) < 0.05
+      && recMeia.aceite < 0.05
       && Math.abs(recMeia.diff - 502.90) < 1;
     delete nfRespByCo[co][kReU];
     delete nfRespByCo[co][kReD];
@@ -13181,7 +13200,9 @@ window.FretesDebug = {
     const delOk = recDel.custoOk === 1 && !nfIsOverchargeSuspect(recDel)
       && !unilogClaimNFs([recDel]).length
       && recDel.diff <= 0.5
-      && recDel.aceiteDevDelta > 0.5;
+      && recDel.aceiteDevDelta > 0.5
+      && Math.abs(recDel.esperado - (recDel.esperadoBase + recDel.aceiteMin + recDel.aceiteTde)) < 0.05
+      && Math.abs(recDel.aceite - recDel.aceiteDevDelta) < 0.05;
 
     const recPor = buildNfRecord({
       nf: '107133', valorNF: 10000, temDevolucao: true,
