@@ -1,7 +1,7 @@
 /* Mapa Acertos — movimentação SAP 1 depósito → 1 depósito (mesmo artigo+lote; Unilog já moveu no WMS) */
 (function (global) {
   'use strict';
-  const MAPA_ACERTOS_JS_VERSION = '1.0.25';
+  const MAPA_ACERTOS_JS_VERSION = '1.0.26';
   /** Gray fill style ids (cols A–O) injected for inventário «criar em SAP» rows. */
   let _maGrayStyles = null;
   /** Red fill style ids for inventário rows without a SAP code. */
@@ -1390,7 +1390,7 @@
 
   async function exportMapaAcertosXlsx() {
     if (typeof company !== 'undefined' && company !== 'DFB') {
-      toast('Acerto sem valor disponível apenas para DFB', 'error');
+      toast('Acerto Depósito (311) disponível apenas para DFB', 'error');
       return;
     }
     if (!Object.keys(typeof reconData !== 'undefined' ? reconData : {}).length) {

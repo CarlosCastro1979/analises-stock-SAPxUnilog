@@ -618,7 +618,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.180 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.181 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -914,16 +914,16 @@ select.cad-inp{cursor:pointer;}
     <div class="it" id="it-inv-wf" onclick="reconTab('invwmsfis',this)">WMS vs Físico</div>
     <div class="it" id="it-inv-sw" onclick="reconTab('invsapwms',this)">SAP vs WMS</div>
     <div class="it" id="it-inv-val" onclick="reconTab('invvalidar',this)">Validar acertos</div>
-    <div class="it" id="it-acerto-sem-valor" onclick="reconTab('acerto',this)">Emitir doc acerto sem valor</div>
+    <div class="it" id="it-acerto-sem-valor" onclick="reconTab('acerto',this)">Acerto Depósito (311)</div>
     <div class="it" id="it-limpeza-deposito" onclick="reconTab('limpeza',this)">Limpeza de Depósito</div>
   </div>
 
   <!-- SUB: ACERTO SEM VALOR -->
   <div id="recon-acerto" style="display:none">
-  <div id="maQbNote" class="banner" style="display:none">Acerto sem valor disponível apenas para <strong>DFB</strong> (depósitos 0008, 0099, 0011, 0022, 0044).</div>
+  <div id="maQbNote" class="banner" style="display:none">Acerto Depósito (311) disponível apenas para <strong>DFB</strong> (depósitos 0008, 0099, 0011, 0022, 0044).</div>
   <div id="maMain" class="card">
     <div class="ch">
-      <div class="ct">Emitir doc acerto sem valor</div>
+      <div class="ct">Acerto Depósito (311)</div>
       <button class="btn bp bs" onclick="typeof exportMapaAcertosXlsx==='function'?exportMapaAcertosXlsx():toast('Módulo Mapa Acertos a carregar — aguarde ou recarregue','error')">⬇ Excel</button>
     </div>
     <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
@@ -2228,7 +2228,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.180 — Emitir doc acerto sem valor:</strong> cada bloco diz «movimenta do 0099 para o 0011» e a lista de artigo, lote e quantidade. Uma transferência = um bloco (e uma aba no Excel).
+        <strong>Atualização v1.8.181 — Acerto Depósito (311):</strong> o menu passa a chamar-se Acerto Depósito (311).
+        <br><strong>Atualização v1.8.180 — Acerto Depósito (311):</strong> cada bloco diz «movimenta do 0099 para o 0011» e a lista de artigo, lote e quantidade. Uma transferência = um bloco (e uma aba no Excel).
         <br><strong>Atualização v1.8.179 — Última atualização de stock:</strong> em Dados, a linha mostra só SAP e WMS com a data e a hora.
         <br><strong>Atualização v1.8.178 — Mínimo e TDE no esperado:</strong> o frete mínimo e a TDE entram no esperado. Os adicionais válidos ficam só com devoluções e reentregas aceites. A validação manual que não é devolução nem reentrega, e a diferença normal até R$ 3, continuam na reconciliação em outros aceites.
         <br><strong>Atualização v1.8.177 — Ajustes e vendas líquidas por empresa:</strong> os ajustes de cobrança da DFB (82 CT-e, devoluções e anomalias SAP) deixam de entrar na Q-Brasil. Gravar um mês que só tem venda bruta mantém a venda líquida lançada à mão.
@@ -11175,14 +11176,14 @@ function applyResizable(){scheduleColResize();}
   // inventario-acerto.js / mapa-acertos.js are optional — never block app boot on them
   function loadInventarioAcerto() {
     // mapa-acertos first — Acerto Inventário reuses maExportPatchedXlsx / same template
-    load('mapa-acertos.js', 'v=1.0.25', function () {
+    load('mapa-acertos.js', 'v=1.0.26', function () {
       load('inventario-acerto.js', 'v=1.2.21');
       load('limpeza-deposito.js', 'v=1.0.0');
     }, function () {
       load('inventario-acerto.js', 'v=1.2.21');
     });
   }
-  load('fretes.js', 'v=1.8.180', function () {
+  load('fretes.js', 'v=1.8.181', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.47', function () {
       load('total-brasil.js', 'v=1.0.3');
