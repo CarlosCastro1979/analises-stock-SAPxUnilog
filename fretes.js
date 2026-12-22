@@ -12817,6 +12817,8 @@ function refreshCustoUnilogIfVisible() {
   }
 }
 
+window.styleExportSheet = styleExportSheet;
+window.downloadWorkbook = downloadWorkbook;
 window.getFretesMonthlyCustoRows = getFretesMonthlyCustoRows;
 window.initFretes = initFretes;
 window.loadSavedFretesFiles = loadSavedFretesFiles;

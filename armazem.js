@@ -1,5 +1,5 @@
-// armazem.js v1.0.43 — QB igual à DFB (dados por empresa), taxa NF configurável, leitura read-only p/ Total Brasil
-const ARMAZEM_JS_VERSION = '1.0.43';
+// armazem.js v1.0.48 — Excel formatado de todos os quadros da Avaliação Armazém
+const ARMAZEM_JS_VERSION = '1.0.48';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -3562,66 +3562,347 @@ async function _loadSavedArmazemImpl(co, silent) {
   return false;
 }
 
+function armXlAmt(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x) || Math.abs(x) < 1e-9) return null;
+  return Math.round(x * 100) / 100;
+}
+
+function armXlPct(num, den) {
+  if (!(den > 0) || !Number.isFinite(num) || !(num > 0)) return null;
+  return num / den;
+}
+
+function armUniqueSheetName(used, base) {
+  let name = String(base || 'Folha').replace(/[\\/?*[\]]/g, ' ').replace(/\s+/g, ' ').trim() || 'Folha';
+  name = name.slice(0, 31);
+  let n = 2;
+  let out = name;
+  while (used.has(out)) {
+    const suf = '_' + n++;
+    out = name.slice(0, 31 - suf.length) + suf;
+  }
+  used.add(out);
+  return out;
+}
+
+function armAoaToSheet(aoa, opts) {
+  const ws = XLSX.utils.aoa_to_sheet(aoa || []);
+  if (opts?.cols) {
+    ws['!cols'] = opts.cols.map(w => (typeof w === 'number' ? { wch: w } : w));
+  }
+  if (opts?.freeze) ws['!armFreeze'] = opts.freeze;
+  return ws;
+}
+
+function armAppendAoaSheet(wb, used, name, aoa, opts) {
+  if (!aoa || aoa.length < 2) return;
+  XLSX.utils.book_append_sheet(wb, armAoaToSheet(aoa, opts), armUniqueSheetName(used, name));
+}
+
+function armWriteWorkbook(wb, filename) {
+  try {
+    Object.keys(wb.Sheets || {}).forEach(name => {
+      const ws = wb.Sheets[name];
+      if (typeof styleExportSheet === 'function') styleExportSheet(ws);
+      if (ws && ws['!armFreeze']) {
+        ws['!freeze'] = ws['!armFreeze'];
+        delete ws['!armFreeze'];
+      }
+    });
+  } catch (e) {
+    console.warn('[armazem] style export', e);
+  }
+  const writer = (window.XLSXStyle && typeof window.XLSXStyle.writeFile === 'function') ? window.XLSXStyle : XLSX;
+  writer.writeFile(wb, filename);
+}
+
 function exportResumoSheetRows(rows, title) {
   const aoa = [
     [title || 'Resumo'],
     [],
     ['Tipo de Serviço', 'Qtde Serviço / Valor Faturação', 'Valor Unitário', 'Valor Calculado']
   ];
-  rows.forEach(s => {
+  (rows || []).forEach(s => {
+    const unit = s.isNf ? armNfRate() : (s.unitVaries ? null : armXlAmt(s.valorUnit));
     aoa.push([
-      s.rawName || s.normName,
-      s.isNf ? s.qtde : s.qtde,
-      s.isNf ? armNfRate() : s.valorUnit,
-      s.valor
+      armServicoDisplayLabel(s.normName || s.rawName),
+      armXlAmt(s.qtde),
+      unit,
+      armXlAmt(s.valor)
     ]);
   });
-  const subtotal = rows.reduce((s, r) => s + (r.valor || 0), 0);
-  aoa.push([], ['Subtotal', '', '', subtotal]);
+  const subtotal = (rows || []).reduce((s, r) => s + (Number(r.valor) || 0), 0);
+  aoa.push(['Total', null, null, armXlAmt(subtotal)]);
+  return aoa;
+}
+
+function armMensalAoaMoneyLine(label, vendasBrutas, vendasLiq, armazenagem, adicionais, pago, impostos, pagoComImp) {
+  return [
+    label,
+    armXlAmt(vendasBrutas),
+    armXlAmt(vendasLiq),
+    armXlAmt(armazenagem),
+    armXlPct(armazenagem, vendasLiq),
+    armXlAmt(adicionais),
+    armXlPct(adicionais, vendasLiq),
+    armXlAmt(pago),
+    armXlPct(pago, vendasLiq),
+    armXlAmt(impostos),
+    armXlAmt(pagoComImp),
+    armXlPct(pagoComImp, vendasLiq),
+    armXlPct(pagoComImp, vendasBrutas)
+  ];
+}
+
+function armMensalExportAoa(months) {
+  const rate = armNfRatePctLabel();
+  const hdr = [
+    'Mês',
+    'Vendas Brutas',
+    'Vendas Líq.',
+    'Armazenagem',
+    '% arm. s/ vendas líq.',
+    'Adicionais',
+    '% adic. s/ vendas líq.',
+    'Pago (s/ imp.)',
+    '% s/ vendas líq.',
+    'Impostos',
+    'Total pago (c/ imp.)',
+    '% c/ imp. s/ vendas líq.',
+    '% c/ imp. s/ vendas brutas'
+  ];
+  const aoa = [['Visão mensal — ' + armCompany() + ' — armazenagem taxa ' + rate], [], hdr];
+  const sorted = [...(months || [])].sort((a, b) => String(a.mesKey).localeCompare(String(b.mesKey)));
+  const display = buildArmMensalDisplayRows(sorted, true);
+  display.forEach(row => {
+    if (row.type === 'year') {
+      aoa.push([row.label]);
+      return;
+    }
+    if (row.type === 'subtotal' || row.type === 'total') {
+      aoa.push(armMensalAoaMoneyLine(row.label, row.vendasBrutas, row.vendasLiq, row.armazenagem, row.adicionais, row.pago, row.impostos, row.pagoComImp));
+      return;
+    }
+    const m = row.month;
+    aoa.push(armMensalAoaMoneyLine(
+      armMesLabel(m),
+      armGetVendasBrutas(m),
+      armGetVendasLiq(m),
+      armGetNfFee(m),
+      armGetAdicionaisSum(m),
+      armGetMensalPagoSemImp(m),
+      armGetMonthImpostos(m),
+      armGetMonthPagoComImp(m)
+    ));
+  });
+  return aoa;
+}
+
+function armNfEstadoLabel(r) {
+  if (r.sapNotLoaded) return 'SAP não carregado';
+  if (r.sapMissing) return 'Ausente ZFACT';
+  if (r.valorDiff) return 'Δ valor';
+  if (r.sapFound) return 'OK';
+  return '';
+}
+
+function armNfExportAoa(months) {
+  const rate = armNfRatePctLabel();
+  const aoa = [
+    ['NF taxa ' + rate + ' — ' + armCompany()],
+    [],
+    ['Mês', 'NF', 'Data', 'Valor Unilog', 'Valor ZFACT/SAP', 'Δ valor', 'Cliente SAP', 'Taxa NF', 'Estado']
+  ];
+  (months || []).forEach(m => {
+    (m.nfRows || []).forEach(r => {
+      const diff = r.sapFound ? armNum(r.valorNF) - armNum(r.sapValor) : null;
+      aoa.push([
+        armMesLabel(m),
+        r.nf || '',
+        r.data || '',
+        armXlAmt(r.valorNF),
+        r.sapFound ? armXlAmt(r.sapValor) : null,
+        diff != null && Math.abs(diff) > 0.02 ? armXlAmt(diff) : null,
+        r.sapCliente || '',
+        armXlAmt(r.fee),
+        armNfEstadoLabel(r)
+      ]);
+    });
+  });
+  return aoa;
+}
+
+function armCatalogExportAoa() {
+  const months = armPack?.months || [];
+  const allNames = new Map();
+  months.forEach(m => (m.servicos || []).forEach(s => {
+    if (s.normName && !allNames.has(s.normName)) allNames.set(s.normName, s.rawName);
+  }));
+  const aoa = [
+    ['Catálogo de serviços — ' + armCompany()],
+    [],
+    ['Serviço (normalizado)', 'Nome original', 'Catálogo', 'Estado']
+  ];
+  [...allNames.entries()].sort((a, b) => a[0].localeCompare(b[0], 'pt')).forEach(([normName, rawName]) => {
+    const cat = resolveCatalogCategory(rawName || normName);
+    aoa.push([normName, rawName || '', catalogLabel(cat.id), cat.sure ? 'Auto' : 'Validar']);
+  });
+  return aoa;
+}
+
+function armAdicionaisMatrixAoa(year, mesKeys, monthsByKey, services) {
+  const vlByMes = new Map(mesKeys.map(mk => [mk, armGetVendasLiq(monthsByKey.get(mk)) || 0]));
+  const vlYearTotal = mesKeys.reduce((s, mk) => s + (vlByMes.get(mk) || 0), 0);
+  const hdr = ['Serviço'];
+  mesKeys.forEach(mk => {
+    hdr.push(String(armMesShortLabel(mk) || mk).toUpperCase());
+    hdr.push('%');
+  });
+  hdr.push('Total');
+  hdr.push('%');
+  const aoa = [['Adicionais — ' + armCompany() + ' — ' + year], [], hdr];
+  services.forEach(svc => {
+    const row = [svc.displayLabel];
+    let rowTotal = 0;
+    mesKeys.forEach(mk => {
+      const v = svc.byMes[mk] || 0;
+      const vl = vlByMes.get(mk) || 0;
+      if (v > 0) rowTotal += v;
+      row.push(armXlAmt(v));
+      row.push(armXlPct(v, vl));
+    });
+    row.push(armXlAmt(rowTotal));
+    row.push(armXlPct(rowTotal, vlYearTotal));
+    aoa.push(row);
+  });
+  const vlRow = ['Vendas Liq'];
+  mesKeys.forEach(mk => {
+    const vl = vlByMes.get(mk) || 0;
+    vlRow.push(armXlAmt(vl));
+    vlRow.push(vl > 0 ? 1 : null);
+  });
+  vlRow.push(armXlAmt(vlYearTotal));
+  vlRow.push(vlYearTotal > 0 ? 1 : null);
+  aoa.push(vlRow);
+  let grandTotal = 0;
+  const totRow = ['Total adicionais'];
+  mesKeys.forEach(mk => {
+    let colTotal = 0;
+    services.forEach(svc => { colTotal += svc.byMes[mk] || 0; });
+    const vl = vlByMes.get(mk) || 0;
+    grandTotal += colTotal;
+    totRow.push(armXlAmt(colTotal));
+    totRow.push(armXlPct(colTotal, vl));
+  });
+  totRow.push(armXlAmt(grandTotal));
+  totRow.push(armXlPct(grandTotal, vlYearTotal));
+  aoa.push(totRow);
+  return aoa;
+}
+
+function armAdicionaisYearSheets(months) {
+  const serviceMap = armAdicionaisPivotServices(months);
+  const byYear = {};
+  (months || []).forEach(m => {
+    const y = (m.mesKey || '').slice(0, 4);
+    if (!/^\d{4}$/.test(y)) return;
+    if (!byYear[y]) byYear[y] = { mesKeys: new Set(), monthsByKey: new Map() };
+    byYear[y].mesKeys.add(m.mesKey);
+    byYear[y].monthsByKey.set(m.mesKey, m);
+  });
+  return Object.keys(byYear).sort().map(year => {
+    const { mesKeys, monthsByKey } = byYear[year];
+    const sortedMesKeys = [...mesKeys].sort();
+    const yearServices = [...serviceMap.values()]
+      .filter(s => sortedMesKeys.some(mk => (s.byMes[mk] || 0) > 0))
+      .sort((a, b) => a.displayLabel.localeCompare(b.displayLabel, 'pt'));
+    if (!yearServices.length) return null;
+    const cols = [42];
+    sortedMesKeys.forEach(() => { cols.push(13, 8); });
+    cols.push(14, 8);
+    return {
+      name: 'Adic ' + year,
+      aoa: armAdicionaisMatrixAoa(year, sortedMesKeys, monthsByKey, yearServices),
+      cols,
+      freeze: { xSplit: 1, ySplit: 3 }
+    };
+  }).filter(Boolean);
+}
+
+function armAdicionaisLinhasAoa(months) {
+  const aoa = [
+    ['Adicionais — linhas — ' + armCompany()],
+    [],
+    ['Mês', 'Serviço', 'Valor', 'Qtde', '% s/ vendas líq.']
+  ];
+  (months || []).forEach(m => {
+    const vl = armGetVendasLiq(m);
+    (m.adicionais || []).forEach(a => {
+      aoa.push([
+        armMesLabel(m),
+        armServicoDisplayLabel(a.normName || a.rawName),
+        armXlAmt(a.valor),
+        armXlAmt(a.qtde),
+        armXlPct(a.valor, vl)
+      ]);
+    });
+  });
   return aoa;
 }
 
 function exportArmazemWorkbook() {
+  if (typeof XLSX === 'undefined' || !XLSX.utils) {
+    armToast('Excel não carregado — recarrega a página.', 'error');
+    return;
+  }
   const months = armPack?.months || [];
   if (!months.length) { armToast('Sem dados para exportar.', 'error'); return; }
   const wb = XLSX.utils.book_new();
-  const usedNames = new Set();
+  const used = new Set();
+  const freezeTop = { xSplit: 0, ySplit: 3 };
 
-  months.forEach(m => {
-    const rows = armResumoRows(m);
-    let name = armMesSheetName(m.mesKey);
-    let n = 2;
-    while (usedNames.has(name)) { name = armMesSheetName(m.mesKey).slice(0, 28) + '_' + n++; }
-    usedNames.add(name);
-    const aoa = exportResumoSheetRows(rows, 'Resumo — ' + armMesLabel(m));
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), name);
+  armAppendAoaSheet(wb, used, 'Visão mensal', armMensalExportAoa(months), {
+    cols: [16, 14, 14, 14, 12, 14, 12, 14, 12, 12, 14, 12, 12],
+    freeze: freezeTop
+  });
+
+  armAdicionaisYearSheets(months).forEach(sh => {
+    armAppendAoaSheet(wb, used, sh.name, sh.aoa, { cols: sh.cols, freeze: sh.freeze });
+  });
+  armAppendAoaSheet(wb, used, 'Adic linhas', armAdicionaisLinhasAoa(months), {
+    cols: [16, 42, 14, 12, 14],
+    freeze: freezeTop
+  });
+
+  armAppendAoaSheet(wb, used, 'NF taxa', armNfExportAoa(months), {
+    cols: [14, 14, 12, 14, 16, 12, 28, 12, 18],
+    freeze: freezeTop
+  });
+
+  armAppendAoaSheet(wb, used, 'Catálogo', armCatalogExportAoa(), {
+    cols: [42, 36, 22, 12],
+    freeze: freezeTop
   });
 
   const agg = aggregateResumoByNorm(months);
-  const totalAoa = exportResumoSheetRows(
+  armAppendAoaSheet(wb, used, 'Resumo total', exportResumoSheetRows(
     agg.map(r => ({ ...r, rawName: r.normName })),
-    'Total — todos os meses'
-  );
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(totalAoa), 'Total');
+    'Resumo total — ' + armCompany()
+  ), { cols: [42, 18, 16, 16], freeze: freezeTop });
 
-  const mensal = buildArmMensalExportRows(months);
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mensal), 'Visão mensal');
+  months.forEach(m => {
+    const rows = armResumoRows(m);
+    if (!rows.length) return;
+    armAppendAoaSheet(wb, used, armMesSheetName(m.mesKey), exportResumoSheetRows(rows, 'Resumo — ' + armMesLabel(m)), {
+      cols: [42, 18, 16, 16],
+      freeze: freezeTop
+    });
+  });
 
-  const nfs = months.flatMap(m => (m.nfRows || []).map(r => ({
-    Mes: armMesLabel(m), NF: r.nf, Data: r.data,
-    ValorNF_Unilog: r.valorNF, ValorNF_SAP: r.sapValor ?? '',
-    Taxa: r.fee, DeltaTaxa: r.feeDelta,
-    SAP_OK: r.sapFound ? 'SIM' : (r.sapMissing ? 'AUSENTE' : '')
-  })));
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(nfs), 'NF 5.5%');
-
-  const ad = months.flatMap(m => (m.adicionais || []).map(a => ({
-    Mes: armMesLabel(m), Servico: a.normName, Valor: a.valor, Qtde: a.qtde
-  })));
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(ad), 'Adicionais');
-
-  XLSX.writeFile(wb, `armazem_${armCompany()}_${new Date().toISOString().slice(0, 10)}.xlsx`);
-  armToast('Excel exportado.');
+  const stamp = new Date().toISOString().slice(0, 10);
+  armWriteWorkbook(wb, 'analise_armazem_' + armCompany() + '_' + stamp + '.xlsx');
+  armToast('Excel com todos os quadros da Avaliação Armazém.');
 }
 
 function armClearCompanyState() {
@@ -3837,6 +4118,7 @@ window.processArmFiles = processArmFiles;
 window.armDoSort = armDoSort;
 window.armSetCatalog = armSetCatalog;
 window.exportArmazemWorkbook = exportArmazemWorkbook;
+window.armWriteWorkbook = armWriteWorkbook;
 window.armInvalidateVendasCache = armInvalidateVendasCache;
 window.armLancamentoRowChange = armLancamentoRowChange;
 window.armLancamentoRowPreview = armLancamentoRowPreview;

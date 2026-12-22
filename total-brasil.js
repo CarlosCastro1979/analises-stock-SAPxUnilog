@@ -1,5 +1,5 @@
-// total-brasil.js v1.0.2 — Fretes B2B via mergeQzB2BNf (CT-e inválidos Unilog fora da cobrança)
-const TOTAL_BRASIL_JS_VERSION = '1.0.2';
+// total-brasil.js v1.0.4 — Excel formatado dos quadros DFB + QB
+const TOTAL_BRASIL_JS_VERSION = '1.0.4';
 
 const TB_COMPANIES = ['DFB', 'QB'];
 /** Unilog report operator of each company's quinzenal pack. */
@@ -437,41 +437,108 @@ function refreshTotalBrasil() {
   openTotalBrasil(true).catch(e => console.warn('[totalBrasil] refresh', e));
 }
 
+function tbXlAmt(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x) || Math.abs(x) < 1e-9) return null;
+  return Math.round(x * 100) / 100;
+}
+
+function tbExportLine(mes, empresa, r, extra) {
+  return [
+    mes,
+    empresa,
+    tbXlAmt(r.vendasBrutas),
+    tbXlAmt(r.vendasLiq),
+    tbXlAmt(r.armComImp),
+    tbXlAmt(r.freteB2b),
+    tbXlAmt(r.total),
+    r.pct != null ? r.pct : null,
+    r.pctVendasBrutas != null ? r.pctVendasBrutas : null,
+    tbXlAmt(r.freteB2c),
+    tbXlAmt(r.totalComB2c),
+    r.pctComB2c != null ? r.pctComB2c : null,
+    extra || ''
+  ];
+}
+
 function exportTotalBrasilExcel() {
+  if (typeof XLSX === 'undefined' || !XLSX.utils) {
+    if (typeof toast === 'function') toast('Excel não carregado — recarrega a página.', 'error');
+    return;
+  }
   const model = tbLastModel || tbBuildModel();
   const year = document.getElementById('tb-yearFilter')?.value || '';
   const months = tbFilteredMonths(model, year);
   if (!months.length) { if (typeof toast === 'function') toast('Sem dados para exportar.', 'error'); return; }
-  const c = v => Math.round((Number(v) || 0) * 100) / 100;
-  const line = (mes, empresa, r, extra) => ({
-    Mes: mes,
-    Empresa: empresa,
-    VendasBrutas: c(r.vendasBrutas),
-    VendasLiq: c(r.vendasLiq),
-    ArmazenagemComImpostos: c(r.armComImp),
-    FretesB2B: c(r.freteB2b),
-    TotalArmB2B: c(r.total),
-    PctSobreVendasLiq: r.pct ?? '',
-    PctSobreVendasBrutas: r.pctVendasBrutas ?? '',
-    FretesB2C: c(r.freteB2c),
-    TotalComB2C: c(r.totalComB2c),
-    PctComB2CSobreVendasLiq: r.pctComB2c ?? '',
-    Observacao: extra || ''
-  });
-  const detail = [];
+  const hdr = ['Mês', 'Empresa', 'Vendas Brutas', 'Vendas Liq', 'Armazenagem', 'Fretes B2B', 'Total (Arm+B2B)', '% s/ Vendas', '% s/ Vendas Brutas', 'Fretes B2C', 'Total c/ B2C', '% c/ B2C', 'Observação'];
+  const yl = year ? 'Total ' + year : 'Total';
+  const titleSuf = year ? ' — ' + year : '';
+  const totalAoa = [['Total Brasil — DFB + QB' + titleSuf], [], hdr];
+  months.forEach(m => totalAoa.push(tbExportLine(m.mesLabel, 'Total Brasil', m.total, m.missing.join('; '))));
+  totalAoa.push(tbExportLine(yl, 'Total Brasil', tbSum(months.map(m => m.total))));
+  const detailAoa = [['Total Brasil por empresa' + titleSuf], [], hdr];
   months.forEach(m => {
-    detail.push(line(m.mesLabel, 'Total Brasil', m.total, m.missing.join('; ')));
-    TB_COMPANIES.forEach(co => detail.push(line(m.mesLabel, co, m.per[co], tbMissingLabel(co, m.per[co]))));
+    detailAoa.push(tbExportLine(m.mesLabel, 'Total Brasil', m.total, m.missing.join('; ')));
+    TB_COMPANIES.forEach(co => detailAoa.push(tbExportLine(m.mesLabel, co, m.per[co], tbMissingLabel(co, m.per[co]))));
   });
-  const yl = year ? `Total ${year}` : 'Total';
-  detail.push(line(yl, 'Total Brasil', tbSum(months.map(m => m.total))));
-  TB_COMPANIES.forEach(co => detail.push(line(yl, co, tbSum(months.map(m => m.per[co])))));
-  const totalOnly = months.map(m => line(m.mesLabel, 'Total Brasil', m.total, m.missing.join('; ')));
-  totalOnly.push(line(yl, 'Total Brasil', tbSum(months.map(m => m.total))));
+  detailAoa.push(tbExportLine(yl, 'Total Brasil', tbSum(months.map(m => m.total))));
+  TB_COMPANIES.forEach(co => detailAoa.push(tbExportLine(yl, co, tbSum(months.map(m => m.per[co])))));
+  const coAoa = [['Contribuição por empresa' + titleSuf], [], ['Empresa', 'Vendas Brutas', 'Vendas Liq', 'Armazenagem', 'Fretes B2B', 'Total (Arm+B2B)', '% s/ Vendas', '% s/ Vendas Brutas', 'Fretes B2C', 'Total c/ B2C', '% c/ B2C', 'Peso no Total c/ B2C', 'Meses c/ dados']];
+  const tot = tbSum(months.map(m => m.total));
+  TB_COMPANIES.forEach(co => {
+    const r = tbSum(months.map(m => m.per[co]));
+    const nMeses = months.filter(m => tbHasAny(m.per[co])).length;
+    coAoa.push([
+      co,
+      tbXlAmt(r.vendasBrutas),
+      tbXlAmt(r.vendasLiq),
+      tbXlAmt(r.armComImp),
+      tbXlAmt(r.freteB2b),
+      tbXlAmt(r.total),
+      r.pct != null ? r.pct : null,
+      r.pctVendasBrutas != null ? r.pctVendasBrutas : null,
+      tbXlAmt(r.freteB2c),
+      tbXlAmt(r.totalComB2c),
+      r.pctComB2c != null ? r.pctComB2c : null,
+      tot.totalComB2c > 0 ? r.totalComB2c / tot.totalComB2c : null,
+      nMeses
+    ]);
+  });
+  coAoa.push([
+    'Total Brasil',
+    tbXlAmt(tot.vendasBrutas),
+    tbXlAmt(tot.vendasLiq),
+    tbXlAmt(tot.armComImp),
+    tbXlAmt(tot.freteB2b),
+    tbXlAmt(tot.total),
+    tot.pct != null ? tot.pct : null,
+    tot.pctVendasBrutas != null ? tot.pctVendasBrutas : null,
+    tbXlAmt(tot.freteB2c),
+    tbXlAmt(tot.totalComB2c),
+    tot.pctComB2c != null ? tot.pctComB2c : null,
+    tot.totalComB2c > 0 ? 1 : null,
+    months.length
+  ]);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(totalOnly), 'Total Brasil');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detail), 'Por empresa');
-  XLSX.writeFile(wb, `total_brasil_DFB_QB_${year || 'todos'}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  const colsMain = [16, 14, 14, 14, 14, 14, 16, 12, 16, 14, 14, 12, 28].map(w => ({ wch: w }));
+  const colsCo = [14, 14, 14, 14, 14, 16, 12, 16, 14, 14, 12, 16, 14].map(w => ({ wch: w }));
+  const freeze = { xSplit: 0, ySplit: 3 };
+  const wsTotal = XLSX.utils.aoa_to_sheet(totalAoa);
+  wsTotal['!cols'] = colsMain;
+  wsTotal['!armFreeze'] = freeze;
+  const wsDet = XLSX.utils.aoa_to_sheet(detailAoa);
+  wsDet['!cols'] = colsMain;
+  wsDet['!armFreeze'] = freeze;
+  const wsCo = XLSX.utils.aoa_to_sheet(coAoa);
+  wsCo['!cols'] = colsCo;
+  wsCo['!armFreeze'] = freeze;
+  XLSX.utils.book_append_sheet(wb, wsTotal, 'Total Brasil');
+  XLSX.utils.book_append_sheet(wb, wsDet, 'Por empresa');
+  XLSX.utils.book_append_sheet(wb, wsCo, 'Por empresa (resumo)');
+  const fname = 'total_brasil_DFB_QB_' + (year || 'todos') + '_' + new Date().toISOString().slice(0, 10) + '.xlsx';
+  if (typeof armWriteWorkbook === 'function') armWriteWorkbook(wb, fname);
+  else if (typeof downloadWorkbook === 'function') downloadWorkbook(wb, fname);
+  else XLSX.writeFile(wb, fname);
   if (typeof toast === 'function') toast('Excel Total Brasil exportado.', 'success');
 }
 
