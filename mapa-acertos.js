@@ -1,7 +1,7 @@
-/* Mapa Acertos — doc. acerto sem valor (redistribuição EAN neto zero; cx→0044 só se ainda fora) */
+/* Mapa Acertos — movimentação SAP 1 depósito → 1 depósito (mesmo artigo+lote; Unilog já moveu no WMS) */
 (function (global) {
   'use strict';
-  const MAPA_ACERTOS_JS_VERSION = '1.0.22';
+  const MAPA_ACERTOS_JS_VERSION = '1.0.25';
   /** Gray fill style ids (cols A–O) injected for inventário «criar em SAP» rows. */
   let _maGrayStyles = null;
   /** Red fill style ids for inventário rows without a SAP code. */
@@ -230,6 +230,81 @@
     if (!bestKey) return false;
     adjMap[bestKey] = (adjMap[bestKey] || 0) - sum;
     return Math.abs(Object.keys(adjMap).reduce(function (s, k) { return s + (adjMap[k] || 0); }, 0)) <= MA_BALANCE_EPS;
+  }
+
+  /**
+   * Mesmo artigo + mesmo lote: SAP a mais no depósito origem e WMS a mais no destino.
+   * Primeiro emparelha qtds iguais (excesso origem = falta destino); o resto
+   * usa min() para ainda permitir mover a sobreposição. Residual fica para Acerto Inventário.
+   * Uma linha = uma movimentação copiável; cada par origem→destino vira uma aba.
+   */
+  function maMatchDepotTransfers(byDepot) {
+    const sources = [];
+    const sinks = [];
+    MAPA_ACERTOS_DEPOTS.forEach(function (dk) {
+      const c = byDepot[dk];
+      if (!c) return;
+      const sap = Number(c.qt_sap) || 0;
+      const uni = Number(c.qt_uni) || 0;
+      const delta = sap - uni;
+      if (delta > MA_BALANCE_EPS) sources.push({ depot: dk, remain: delta });
+      else if (delta < -MA_BALANCE_EPS) sinks.push({ depot: dk, remain: -delta });
+    });
+    const out = [];
+    var i, j, take;
+    for (i = 0; i < sources.length; i++) {
+      if (sources[i].remain <= MA_BALANCE_EPS) continue;
+      for (j = 0; j < sinks.length; j++) {
+        if (sinks[j].remain <= MA_BALANCE_EPS) continue;
+        if (Math.abs(sources[i].remain - sinks[j].remain) > MA_BALANCE_EPS) continue;
+        take = maRound3(sources[i].remain);
+        if (take <= 0) continue;
+        out.push({ from: sources[i].depot, to: sinks[j].depot, qty: take });
+        sources[i].remain = 0;
+        sinks[j].remain = 0;
+        break;
+      }
+    }
+    var si = 0, so = 0;
+    while (si < sources.length && so < sinks.length) {
+      if (sources[si].remain <= MA_BALANCE_EPS) { si++; continue; }
+      if (sinks[so].remain <= MA_BALANCE_EPS) { so++; continue; }
+      take = maRound3(Math.min(sources[si].remain, sinks[so].remain));
+      if (take <= 0) break;
+      out.push({ from: sources[si].depot, to: sinks[so].depot, qty: take });
+      sources[si].remain -= take;
+      sinks[so].remain -= take;
+    }
+    return out;
+  }
+  function maPairKey(fromDk, toDk) {
+    return String(fromDk) + '>' + String(toDk);
+  }
+  function maPairSheetName(fromDk, toDk) {
+    return (maDepotSheet(fromDk) + ' para ' + maDepotSheet(toDk)).slice(0, 31);
+  }
+  function maPairLabel(fromDk, toDk) {
+    return maDepotSheet(fromDk) + ' → ' + maDepotSheet(toDk);
+  }
+  function maPairSentence(fromDk, toDk) {
+    return 'Movimenta do ' + maDepotSheet(fromDk) + ' para o ' + maDepotSheet(toDk);
+  }
+  function maPairDomId(fromDk, toDk) {
+    return 'ma-pair-' + String(fromDk) + '-' + String(toDk);
+  }
+  function maSortPairRows(list) {
+    return (list || []).slice().sort(function (a, b) {
+      const m = String(a.material || '').localeCompare(String(b.material || ''), 'pt');
+      if (m) return m;
+      return String(a.lote || '').localeCompare(String(b.lote || ''), 'pt');
+    });
+  }
+  function maSortedPairKeys(byPair) {
+    return Object.keys(byPair || {}).sort(function (a, b) {
+      const la = (byPair[a][0] && byPair[a][0].pairLabel) || a;
+      const lb = (byPair[b][0] && byPair[b][0].pairLabel) || b;
+      return String(la).localeCompare(String(lb), 'pt');
+    });
   }
 
   /**
@@ -560,136 +635,68 @@
       }
     }
 
-    // Caixas no 0011 estão fora do recon — injectar SAP directo para consolidar → 0044.
-    maAugmentCaixasSapIntoGroups(groups);
-
     const out = [];
     for (const g of groups.values()) {
-      const entries = Object.keys(g.cells).map(function (k) { return g.cells[k]; });
-      var sapTotal = 0;
-      for (var ei = 0; ei < entries.length; ei++) {
-        sapTotal += Number(entries[ei].qt_sap) || 0;
-      }
-      if (sapTotal <= 0) continue;
-
-      const isCaixas = !!(g._caixas || maIsCaixasPapelao(g.EAN_norm, g.desc, g.cat));
-
-      // 1) Aggregate by depot — match Unilog depot totals (físico desejado = WMS)
-      const depotAgg = {};
-      for (var ci = 0; ci < entries.length; ci++) {
-        const e = entries[ci];
-        if (!depotAgg[e.depot]) {
-          depotAgg[e.depot] = { key: e.depot, depot: e.depot, qt_sap: 0, qt_uni: 0, gap: 0 };
+      const byLote = {};
+      Object.keys(g.cells).forEach(function (k) {
+        const e = g.cells[k];
+        const lote = e.lote || '';
+        if (!byLote[lote]) byLote[lote] = {};
+        const prev = byLote[lote][e.depot];
+        if (prev) {
+          prev.qt_sap += Number(e.qt_sap) || 0;
+          prev.qt_uni += Number(e.qt_uni) || 0;
+          if (!prev.material && e.material) prev.material = e.material;
+          if (!prev.desc && e.desc) prev.desc = e.desc;
+        } else {
+          byLote[lote][e.depot] = {
+            qt_sap: Number(e.qt_sap) || 0,
+            qt_uni: Number(e.qt_uni) || 0,
+            material: e.material || '',
+            desc: e.desc || '',
+          };
         }
-        depotAgg[e.depot].qt_sap += Number(e.qt_sap) || 0;
-        depotAgg[e.depot].qt_uni += Number(e.qt_uni) || 0;
-      }
-      Object.keys(depotAgg).forEach(function (dk) {
-        const d = depotAgg[dk];
-        d.gap = d.qt_uni - d.qt_sap;
       });
-
-      // Já alinhado ao físico? (SAP == Unilog por dep.; cx já só no 0044)
-      var needsAdj = false;
-      if (isCaixas) {
-        Object.keys(depotAgg).forEach(function (dk) {
-          if (dk === MAPA_ACERTOS_DEPOT_SOBRA) return;
-          if ((Number(depotAgg[dk].qt_sap) || 0) > MA_BALANCE_EPS) needsAdj = true;
-        });
-      } else {
-        Object.keys(depotAgg).forEach(function (dk) {
-          if (Math.abs(Number(depotAgg[dk].gap) || 0) > MA_BALANCE_EPS) needsAdj = true;
-        });
-      }
-      if (!needsAdj) continue;
-
-      const depotEntries = Object.keys(depotAgg).map(function (dk) { return depotAgg[dk]; });
-      // Artigos com WMS: só transferências que aproximam SAP do Unilog (sem inventar destino 0044).
-      const adjDepot = isCaixas ? {} : maBalanceGaps(depotEntries);
-      if (!isCaixas) {
-        Object.keys(depotAgg).forEach(function (dk) {
-          if (adjDepot[dk] == null) adjDepot[dk] = 0;
-        });
-      } else {
-        Object.keys(depotAgg).forEach(function (dk) { adjDepot[dk] = 0; });
-      }
-      const balanceDepot = {};
-      Object.keys(adjDepot).forEach(function (k) { balanceDepot[k] = adjDepot[k]; });
-      // 2) Caixas sem WMS: físico desejado = 0044 — consolidar SAP ainda fora do 0044.
-      //    NÃO despejar sobra residual de artigos com Unilog (isso inventava "Subir 0044"
-      //    mesmo quando 0044/WMS já estavam correctos).
-      if (isCaixas) {
-        maMoveExcessTo0044Depot(depotAgg, adjDepot);
-      }
-      // Sem movimento real → omitir (SAP já = físico desejado)
-      var hasMove = Object.keys(adjDepot).some(function (k) {
-        return Math.abs(Number(adjDepot[k]) || 0) > MA_BALANCE_EPS;
+      Object.keys(byLote).forEach(function (lote) {
+        const moves = maMatchDepotTransfers(byLote[lote]);
+        for (var mi = 0; mi < moves.length; mi++) {
+          const mv = moves[mi];
+          const src = byLote[lote][mv.from] || {};
+          out.push({
+            fromDepot: mv.from,
+            toDepot: mv.to,
+            fromSheet: maDepotSheet(mv.from),
+            toSheet: maDepotSheet(mv.to),
+            pairKey: maPairKey(mv.from, mv.to),
+            pairLabel: maPairLabel(mv.from, mv.to),
+            pairSheet: maPairSheetName(mv.from, mv.to),
+            material: src.material || g.material || '',
+            EAN_norm: g.EAN_norm,
+            desc: src.desc || g.desc || '',
+            lote: lote,
+            cat: g.cat || '',
+            subcat: g.subcat || '',
+            umb: g.umb || 'UN',
+            qty: mv.qty,
+          });
+        }
       });
-      if (!hasMove) continue;
-      if (!maFixAdjMapNetZero(adjDepot)) {
-        try {
-          console.error('[mapa-acertos] EAN ' + g.EAN_norm + ' adj depot desequilibrado — omitido', adjDepot);
-        } catch (e) {}
-        continue;
-      }
-      // 3) Allocate depot adj onto lotes for emission
-      const adjMap = maAllocateDepotAdjToLotes(g, adjDepot);
-      if (!maFixAdjMapNetZero(adjMap)) {
-        try {
-          console.error('[mapa-acertos] EAN ' + g.EAN_norm + ' adj lote desequilibrado — omitido', adjMap);
-        } catch (e) {}
-        continue;
-      }
-      const finalEntries = Object.keys(g.cells).map(function (k) { return g.cells[k]; });
-      const preco = maGetSapPrice(g.EAN_norm, g.material || filterMaterial);
-      for (const e of finalEntries) {
-        const adj = adjMap[e.key] || 0;
-        if (!adj) continue;
-        const subir = adj > 0 ? adj : 0;
-        const descer = adj < 0 ? -adj : 0;
-        const qt_sap_after = (Number(e.qt_sap) || 0) + subir - descer;
-        const sobra0044 = isCaixas && e.depot === MAPA_ACERTOS_DEPOT_SOBRA
-          ? (adjDepot[MAPA_ACERTOS_DEPOT_SOBRA] || 0) > 0
-          : false;
-        out.push({
-          depot: e.depot,
-          depotSheet: e.depotSheet,
-          material: e.material || g.material || '',
-          EAN_norm: g.EAN_norm,
-          desc: e.desc || g.desc || '',
-          lote: e.lote || '',
-          cat: g.cat || '',
-          subcat: g.subcat || '',
-          umb: g.umb || 'UN',
-          preco: preco,
-          qt_uni: e.qt_uni,
-          qt_sap: e.qt_sap,
-          qt_sap_after: qt_sap_after,
-          gap: e.gap,
-          adj: adj,
-          subir: subir,
-          descer: descer,
-          sobra0044: !!sobra0044,
-          hadBalance: !!(balanceDepot[e.depot]),
-          /** Excel: Contabilístico=SAP actual, Física=alvo (WMS só nos bastidores). */
-          semValorExcel: true,
-        });
-      }
     }
 
     out.sort(function (a, b) {
-      const d = String(a.depotSheet).localeCompare(String(b.depotSheet));
-      if (d) return d;
-      const m = String(a.material).localeCompare(String(b.material));
+      const p = String(a.pairLabel || '').localeCompare(String(b.pairLabel || ''), 'pt');
+      if (p) return p;
+      const m = String(a.material).localeCompare(String(b.material), 'pt');
       if (m) return m;
+      const e = String(a.EAN_norm || '').localeCompare(String(b.EAN_norm || ''));
+      if (e) return e;
       return String(a.lote || '').localeCompare(String(b.lote || ''));
     });
 
     mapaAcertosRows = out;
     try {
-      const bal = maValidateNetZero(out);
-      console.log('[mapa-acertos] scope=full linhas=' + out.length + ' eans≈' + Object.keys(bal.byEan || {}).length);
-      console.log('[mapa-acertos] net adj qty (deve ser 0):', bal.netQty, '| net valor (deve ser 0):', bal.netVal, bal.ok ? 'OK' : bal.issues);
+      const pairs = new Set(out.map(function (r) { return r.pairKey; }));
+      console.log('[mapa-acertos] movimentações ' + out.length + ' linhas · ' + pairs.size + ' abas origem→destino');
     } catch (e) {}
     return out;
   }
@@ -1371,6 +1378,16 @@
     return { outBuf: outBuf, written: written, truncated: truncated, maxPerSheet: maxPerSheet, depotRowsMap: depotRowsMap };
   }
 
+  function maGroupRowsByPair(rows) {
+    const map = {};
+    (rows || []).forEach(function (r) {
+      const k = r.pairKey || maPairKey(r.fromDepot, r.toDepot);
+      if (!map[k]) map[k] = [];
+      map[k].push(r);
+    });
+    return map;
+  }
+
   async function exportMapaAcertosXlsx() {
     if (typeof company !== 'undefined' && company !== 'DFB') {
       toast('Acerto sem valor disponível apenas para DFB', 'error');
@@ -1386,64 +1403,120 @@
       const selSubs = typeof msGet === 'function' ? msGet('maSub') : new Set();
       toast(
         selCats.size || selSubs.size
-          ? 'Sem acertos nos filtros actuais (categoria/subcategoria)'
-          : 'Sem acertos (sem gaps balanceáveis SAP↔Unilog; caixas já no 0044 omitidas)',
+          ? 'Sem movimentações nos filtros actuais (categoria/subcategoria)'
+          : 'Sem movimentações: nenhum artigo+lote com SAP noutro depósito do que o WMS',
         'info'
       );
       renderMapaAcertosPage();
       return;
     }
-    const bal = maValidateNetZero(rows);
-    if (!bal.ok) {
-      try { console.error('[mapa-acertos] export bloqueado — balanceamento inválido', bal); } catch (e) {}
-      toast('Export bloqueado: total SAP por EAN deve conservar-se (só transferências entre depósitos/lotes). ' + bal.issues.slice(0, 3).join('; '), 'error');
-      renderMapaAcertosPage();
+    if (typeof XLSX === 'undefined' || !XLSX.utils || !XLSX.writeFile) {
+      toast('Excel (SheetJS) não carregado — recarrega a página', 'error');
       return;
     }
     try {
-      const result = await maExportPatchedXlsx(rows, mapaAcertosExportFilename());
-      const subir = rows.reduce(function (s, r) { return s + r.subir; }, 0);
-      const descer = rows.reduce(function (s, r) { return s + r.descer; }, 0);
-      var msg = 'Exportado: ' + result.written + ' linhas · subir ' + subir + ' = descer ' + descer + ' · Σ SAP conservado';
+      const byPair = maGroupRowsByPair(rows);
+      const pairKeys = maSortedPairKeys(byPair);
+      const wb = XLSX.utils.book_new();
+      const usedNames = {};
+      pairKeys.forEach(function (k) {
+        const list = maSortPairRows(byPair[k]);
+        const first = list[0];
+        const sentence = maPairSentence(first.fromDepot, first.toDepot);
+        const aoa = [
+          [sentence],
+          [],
+          ['Artigo', 'Descrição', 'Lote', 'Qtd'],
+        ];
+        list.forEach(function (r) {
+          aoa.push([r.material || '', r.desc || '', r.lote || '', maRound3(r.qty)]);
+        });
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws['!cols'] = [{ wch: 14 }, { wch: 42 }, { wch: 16 }, { wch: 10 }];
+        if (ws['A1']) ws['A1'].s = { font: { bold: true, sz: 14 } };
+        var sheetName = first.pairSheet || maPairSheetName(first.fromDepot, first.toDepot);
+        if (usedNames[sheetName]) sheetName = (sheetName.slice(0, 28) + '_' + (usedNames[sheetName] + 1)).slice(0, 31);
+        usedNames[sheetName] = (usedNames[sheetName] || 0) + 1;
+        XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      });
+      const name = mapaAcertosExportFilename();
+      XLSX.writeFile(wb, name);
+      var msg = 'Excel: ' + pairKeys.length + ' transferência' + (pairKeys.length === 1 ? '' : 's') + ' · ' + rows.length + ' artigos';
       const selCats = typeof msGet === 'function' ? msGet('maCat') : new Set();
       const selSubs = typeof msGet === 'function' ? msGet('maSub') : new Set();
       if (selCats.size || selSubs.size) msg += ' (filtrado)';
-      if (result.truncated) msg += ' · aviso: limite ' + result.maxPerSheet + ' linhas/folha (template)';
-      toast(msg, result.truncated ? 'info' : 'success');
+      toast(msg, 'success');
       renderMapaAcertosPage();
     } catch (e) {
       toast('Erro ao exportar: ' + (e.message || e), 'error');
     }
   }
 
+  function maCopyText(text, okMsg) {
+    function done() {
+      if (typeof toast === 'function') toast(okMsg || 'Copiado', 'success');
+    }
+    function viaTextarea() {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      done();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(viaTextarea);
+    } else viaTextarea();
+  }
+  function maPairTsv(list) {
+    const lines = ['Artigo\tLote\tQtd'];
+    maSortPairRows(list).forEach(function (r) {
+      lines.push((r.material || '') + '\t' + (r.lote || '') + '\t' + maRound3(r.qty));
+    });
+    return lines.join('\n');
+  }
+  function maCopyPairList(fromDk, toDk) {
+    const key = maPairKey(fromDk, toDk);
+    const rows = getMapaAcertosFilteredRows({ testOnly: false }).filter(function (r) {
+      return r.pairKey === key;
+    });
+    if (!rows.length) {
+      if (typeof toast === 'function') toast('Sem linhas nesta transferência', 'info');
+      return;
+    }
+    maCopyText(maPairTsv(rows), 'Copiado: ' + maPairSentence(fromDk, toDk));
+  }
+  function maJumpPair(domId) {
+    const el = document.getElementById(domId);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   function renderMapaAcertosKpis(rows) {
     const el = document.getElementById('maKpis');
     if (!el) return;
     if (!rows.length) { el.innerHTML = ''; return; }
-    const subir = rows.reduce(function (s, r) { return s + r.subir; }, 0);
-    const descer = rows.reduce(function (s, r) { return s + r.descer; }, 0);
-    const bal = maValidateNetZero(rows);
-    const deps = new Set(rows.map(function (r) { return r.depotSheet; })).size;
+    const qty = rows.reduce(function (s, r) { return s + (Number(r.qty) || 0); }, 0);
+    const pairs = new Set(rows.map(function (r) { return r.pairKey; })).size;
     const fmt = typeof fmtKvNum === 'function' ? fmtKvNum : function (n) { return n; };
-    const netCls = bal.ok ? '' : ' r';
-    const eans = new Set(rows.map(function (r) { return r.EAN_norm; })).size;
     el.innerHTML =
-      '<div class="kpi"><div class="kl">Linhas acerto</div><div class="kv">' + fmt(rows.length) + '</div><div class="ks">' + fmt(eans) + ' EAN · todos c/ stock SAP</div></div>' +
-      '<div class="kpi"><div class="kl">Subir (Σ +)</div><div class="kv y">' + fmt(subir) + '</div><div class="ks">entrada noutro dep/lote</div></div>' +
-      '<div class="kpi"><div class="kl">Descer (Σ −)</div><div class="kv r">' + fmt(descer) + '</div><div class="ks">saída deste dep/lote</div></div>' +
-      '<div class="kpi"><div class="kl">Σ SAP / neto</div><div class="kv' + netCls + '">' + fmt(maRound3(bal.sapBefore)) + ' → ' + fmt(maRound3(bal.sapAfter)) + '</div><div class="ks">neto ' + fmt(maRound3(bal.netQty)) + ' (deve 0) · ' + fmt(deps) + ' deps</div></div>';
+      '<div class="kpi"><div class="kl">Transferências</div><div class="kv y">' + fmt(pairs) + '</div><div class="ks">1 depósito → 1 depósito</div></div>' +
+      '<div class="kpi"><div class="kl">Artigos</div><div class="kv">' + fmt(rows.length) + '</div><div class="ks">mesmo artigo e lote</div></div>' +
+      '<div class="kpi"><div class="kl">Qtd a movimentar</div><div class="kv">' + fmt(maRound3(qty)) + '</div><div class="ks">na transação SAP</div></div>';
   }
 
   function renderMapaAcertosTable(rows) {
-    const body = document.getElementById('maBody');
+    const host = document.getElementById('maPairs');
+    const nav = document.getElementById('maPairNav');
     const empty = document.getElementById('maEmpty');
-    const wrap = document.getElementById('maTableWrap');
     const msgEl = document.getElementById('maEmptyMsg');
-    if (!body) return;
+    if (!host) return;
     if (!rows.length) {
-      body.innerHTML = '';
+      host.innerHTML = '';
+      if (nav) { nav.innerHTML = ''; nav.style.display = 'none'; }
       if (empty) empty.style.display = 'block';
-      if (wrap) wrap.style.display = 'none';
       const selCats = typeof msGet === 'function' ? msGet('maCat') : new Set();
       const selSubs = typeof msGet === 'function' ? msGet('maSub') : new Set();
       if (msgEl && (selCats.size || selSubs.size)) {
@@ -1452,32 +1525,47 @@
       return;
     }
     if (empty) empty.style.display = 'none';
-    if (wrap) wrap.style.display = '';
-    const sorted = typeof sorts !== 'undefined' && sorts.ma ? rows.slice() : rows;
-    if (typeof sorts !== 'undefined' && sorts.ma && typeof applySort === 'function') applySort('ma', sorted);
+    const byPair = maGroupRowsByPair(rows);
+    const pairKeys = maSortedPairKeys(byPair);
     const num = typeof fmtPtNum === 'function' ? fmtPtNum : function (n) { return n; };
-    body.innerHTML = sorted.map(function (r) {
-      const subir = Number(r.subir) || 0;
-      const descer = Number(r.descer) || 0;
-      const alvo = r.qt_sap_after != null ? r.qt_sap_after : (Number(r.qt_sap) || 0) + subir - descer;
-      const acao = r.adj > 0
-        ? '<span class="badge binfo">Subir ' + num(r.adj) + '</span>'
-        : '<span class="badge bwarn">Descer ' + num(-r.adj) + '</span>';
-      return '<tr>' +
-        '<td><span class="badge bgray">' + r.depotSheet + '</span></td>' +
-        '<td style="font-family:var(--mono);font-size:11px">' + r.material + '</td>' +
-        '<td style="font-family:var(--mono);font-size:11px">' + (r.EAN_norm || '—') + '</td>' +
-        '<td class="col-desc">' + (r.desc || '—') + '</td>' +
-        '<td style="font-family:var(--mono);font-size:11px">' + (r.lote || '—') + '</td>' +
-        '<td class="num">' + num(alvo) + '</td>' +
-        '<td class="num">' + num(r.qt_sap) + '</td>' +
-        '<td class="num">' + num(subir) + '</td>' +
-        '<td class="num">' + num(descer) + '</td>' +
-        '<td>' + acao + '</td></tr>';
+    const fmt = typeof fmtKvNum === 'function' ? fmtKvNum : function (n) { return n; };
+    if (nav) {
+      nav.style.display = '';
+      nav.innerHTML = pairKeys.map(function (k) {
+        const list = byPair[k];
+        const first = list[0];
+        const qty = list.reduce(function (s, r) { return s + (Number(r.qty) || 0); }, 0);
+        const id = maPairDomId(first.fromDepot, first.toDepot);
+        return '<button type="button" class="ma-pair-chip" onclick="maJumpPair(\'' + id + '\')">' +
+          '<span class="ma-pair-chip-line">do <b>' + maDepotSheet(first.fromDepot) + '</b> para o <b>' + maDepotSheet(first.toDepot) + '</b></span>' +
+          '<span class="ma-pair-chip-meta">' + fmt(list.length) + ' art. · ' + fmt(maRound3(qty)) + ' un.</span></button>';
+      }).join('');
+    }
+    host.innerHTML = pairKeys.map(function (k) {
+      const list = maSortPairRows(byPair[k]);
+      const first = list[0];
+      const qty = list.reduce(function (s, r) { return s + (Number(r.qty) || 0); }, 0);
+      const id = maPairDomId(first.fromDepot, first.toDepot);
+      const tblId = 'maTbl_' + String(first.fromDepot) + '_' + String(first.toDepot);
+      const rowsHtml = list.map(function (r) {
+        return '<tr>' +
+          '<td style="font-family:var(--mono);font-size:12px">' + maXmlEsc(r.material || '') + '</td>' +
+          '<td class="col-desc">' + maXmlEsc(r.desc || '—') + '</td>' +
+          '<td style="font-family:var(--mono);font-size:12px">' + maXmlEsc(r.lote || '—') + '</td>' +
+          '<td class="num">' + num(r.qty) + '</td></tr>';
+      }).join('');
+      return '<section class="ma-pair" id="' + id + '">' +
+        '<div class="ma-pair-hd">' +
+          '<div>' +
+            '<div class="ma-pair-title">Movimenta do <span class="ma-dep ma-dep-from">' + maDepotSheet(first.fromDepot) + '</span> para o <span class="ma-dep ma-dep-to">' + maDepotSheet(first.toDepot) + '</span></div>' +
+            '<div class="ma-pair-meta">' + fmt(list.length) + ' artigo' + (list.length === 1 ? '' : 's') + ' · ' + fmt(maRound3(qty)) + ' un.</div>' +
+          '</div>' +
+          '<button type="button" class="btn bg bs" onclick="maCopyPairList(\'' + maXmlEsc(first.fromDepot) + '\',\'' + maXmlEsc(first.toDepot) + '\')">Copiar lista</button>' +
+        '</div>' +
+        '<div class="tw2"><table id="' + tblId + '"><thead><tr>' +
+          '<th>Artigo</th><th>Descrição</th><th>Lote</th><th class="num">Qtd</th>' +
+        '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div></section>';
     }).join('');
-    const table = document.getElementById('maTable');
-    if (typeof updateSortHeaders === 'function') updateSortHeaders('ma');
-    if (table && typeof enableTableSort === 'function') enableTableSort(table);
     if (typeof scheduleTableSort === 'function') scheduleTableSort();
     if (typeof scheduleColResize === 'function') scheduleColResize();
   }
@@ -1513,7 +1601,7 @@
       if (msg) {
         msg.textContent = selCats.size || selSubs.size
           ? 'Nenhuma linha com os filtros activos — limpa categoria/subcategoria'
-          : 'Sem acertos (SAP já = físico desejado por depósito; caixas já no 0044 omitidas; sobras sem destino WMS ficam para Acerto Inventário).';
+          : 'Sem movimentações: nenhum artigo+lote com SAP num depósito e a mesma quantidade no WMS noutro.';
       }
     }
   }
@@ -1726,6 +1814,8 @@
   global.getMapaAcertosFilteredRows = getMapaAcertosFilteredRows;
   global.renderMapaAcertosPage = renderMapaAcertosPage;
   global.exportMapaAcertosXlsx = exportMapaAcertosXlsx;
+  global.maCopyPairList = maCopyPairList;
+  global.maJumpPair = maJumpPair;
   global.mapaAcertosExportFilename = mapaAcertosExportFilename;
   global.maExportPatchedXlsx = maExportPatchedXlsx;
   global.maExportLimpezaXlsx = maExportLimpezaXlsx;
@@ -1734,6 +1824,7 @@
   global.loadMapaAcertosTemplate = loadMapaAcertosTemplate;
   global.maDownloadXlsx = maDownloadXlsx;
   global.maDoSort = maDoSort;
+  global.maMatchDepotTransfers = maMatchDepotTransfers;
   global.maBalanceGaps = maBalanceGaps;
   global.maMoveExcessTo0044 = maMoveExcessTo0044;
   global.maMoveExcessTo0044Depot = maMoveExcessTo0044Depot;

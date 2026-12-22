@@ -177,6 +177,24 @@ tr.dr td:first-child{border-left:3px solid var(--red);}
 .bneu{background:var(--navy);color:#e2e8f0;font-size:10px;}
 .bgray{background:#f1f5f9;color:#475569;border:1px solid var(--border);}
 
+/* ACERTO SEM VALOR — um bloco por transferência depósito → depósito */
+.ma-pair-nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px;}
+.ma-pair-chip{display:flex;flex-direction:column;gap:2px;padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:#fff;cursor:pointer;text-align:left;font-family:var(--sans);min-width:148px;}
+.ma-pair-chip:hover{border-color:var(--red);box-shadow:0 0 0 2px rgba(200,16,46,.12);}
+.ma-pair-chip-line{font-size:13px;font-weight:700;color:var(--text);}
+.ma-pair-chip-line b{font-family:var(--mono);font-size:14px;}
+.ma-pair-chip-meta{font-size:10px;color:var(--muted);}
+.ma-pair{border:1px solid var(--border);border-radius:8px;margin-bottom:16px;overflow:hidden;background:#fff;scroll-margin-top:110px;isolation:isolate;}
+.ma-pair-hd{background:var(--navy);color:#fff;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+.ma-pair-title{font-size:16px;font-weight:700;letter-spacing:0;text-transform:none;display:flex;align-items:center;flex-wrap:wrap;gap:6px;line-height:1.3;}
+.ma-dep{font-family:var(--mono);font-size:18px;font-weight:700;padding:3px 10px;border-radius:5px;letter-spacing:.04em;}
+.ma-dep-from{background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.35);}
+.ma-dep-to{background:var(--red);color:#fff;}
+.ma-pair-meta{font-size:11px;color:#94a3b8;margin-top:4px;}
+.ma-pair-hd .btn{flex-shrink:0;}
+.ma-pair .tw2{margin:0;border:none;border-radius:0;}
+.ma-pair table{margin:0;}
+
 .num{font-family:var(--mono);text-align:right;}
 .num.pos{color:var(--green);font-weight:600;}
 .num.neg{color:var(--red);font-weight:600;}
@@ -600,7 +618,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.178 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.180 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -661,7 +679,7 @@ select.cad-inp{cursor:pointer;}
       <span id="procSpin" hidden style="display:none"><span class="spin"></span></span>
       <span id="procNote" hidden class="proc-note"></span>
     </div>
-    <div id="stockFileStatus" style="display:none;font-size:11px;color:var(--muted);margin-top:10px"></div>
+    <div id="stockFileStatus" style="display:none;font-size:11px;color:var(--muted);margin-top:10px;line-height:1.55"></div>
   </div>
   <div id="loadBanner" style="display:none" class="banner"></div>
   <div id="upKpis" style="display:none"><div class="kr" id="upKpiRow"></div></div>
@@ -905,40 +923,19 @@ select.cad-inp{cursor:pointer;}
   <div id="maQbNote" class="banner" style="display:none">Acerto sem valor disponível apenas para <strong>DFB</strong> (depósitos 0008, 0099, 0011, 0022, 0044).</div>
   <div id="maMain" class="card">
     <div class="ch">
-      <div class="ct">Emitir doc acerto sem valor <span class="badge binfo" title="Todos os artigos com stock SAP">todos os artigos</span></div>
-      <button class="btn bp bs" onclick="typeof exportMapaAcertosXlsx==='function'?exportMapaAcertosXlsx():toast('Módulo Mapa Acertos a carregar — aguarde ou recarregue','error')">⬇ Emitir Excel</button>
+      <div class="ct">Emitir doc acerto sem valor</div>
+      <button class="btn bp bs" onclick="typeof exportMapaAcertosXlsx==='function'?exportMapaAcertosXlsx():toast('Módulo Mapa Acertos a carregar — aguarde ou recarregue','error')">⬇ Excel</button>
     </div>
     <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.55">
-      Transferências <strong>SAP</strong> entre depósitos (e lotes) do mesmo <strong>EAN</strong> para aproximar o stock SAP do <strong>físico desejado</strong> — <strong>sem alterar a quantidade total SAP</strong> desse EAN (Σ subir = Σ descer; Σ SAP depois = Σ SAP antes).
-      <strong>Físico</strong> = Unilog/WMS quando existe; <strong>Contabilístico</strong> = SAP.
-      Só propõe linhas em que SAP ≠ físico por depósito. Se já estiver alinhado (ex. tremoços no 0099 = WMS, ou caixas já no <strong>0044</strong>), <strong>não aparece</strong>.
-      Caixas de papelão (sem WMS): físico desejado = dep. <strong>0044</strong> — só move se ainda houver SAP noutro depósito.
-      Sobra SAP sem falta WMS noutro dep. <strong>não</strong> é despejada para 0044 (fica para Acerto Inventário).
-      Excel: <strong>Contabilístico</strong> = SAP actual · <strong>Física</strong> = alvo pós-acerto · <strong>Subir / Descer</strong> · Contabilístico + Subir − Descer = Física · K = Física × preço SAP.
-      Ficheiro <code>acerto_sem_valor_AAAA-MM-DD.xlsx</code> · depósitos 0008/0099/0011/0022/0044.
+      A Unilog já moveu no WMS; o SAP ficou no depósito antigo. Cada bloco diz exactamente <strong>de que depósito para qual outro</strong> e a lista de artigos, lotes e quantidades para a transação SAP.
     </p>
     <div class="tb">
       <div class="ms-wrap" id="ms-maCat" data-placeholder="Categorias" data-onchange="renderMapaAcertosPage"><div class="ms-btn" onclick="msTogOpen('maCat')"><span class="ms-btn-lbl">Todas as categorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('maCat',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('maCat')">Todas</button><button onclick="msClrAll('maCat')">Limpar</button></div><div class="ms-list"></div></div></div>
       <div class="ms-wrap" id="ms-maSub" data-placeholder="Subcategorias" data-onchange="renderMapaAcertosPage"><div class="ms-btn" onclick="msTogOpen('maSub')"><span class="ms-btn-lbl">Todas as subcategorias</span><span class="ms-btn-arr">▼</span></div><div class="ms-drop" style="display:none"><div class="ms-search"><input placeholder="Pesquisar…" oninput="msRenderSearch('maSub',this.value)"></div><div class="ms-actions"><button onclick="msSelAll('maSub')">Todas</button><button onclick="msClrAll('maSub')">Limpar</button></div><div class="ms-list"></div></div></div>
     </div>
     <div class="kr" id="maKpis"></div>
-    <div class="tw2" id="maTableWrap" style="display:none">
-      <table id="maTable">
-        <thead><tr>
-          <th onclick="doSort('ma','depotSheet')">Depósito</th>
-          <th onclick="doSort('ma','material')">Cód. SAP</th>
-          <th onclick="doSort('ma','EAN_norm')">EAN</th>
-          <th onclick="doSort('ma','desc')">Descrição</th>
-          <th onclick="doSort('ma','lote')">Lote</th>
-          <th class="num" onclick="doSort('ma','qt_sap_after')" title="Alvo pós-acerto ≈ Unilog (= Existência Física no Excel)">Física (alvo)</th>
-          <th class="num" onclick="doSort('ma','qt_sap')" title="SAP actual (= Inventário Contabilístico no Excel)">Contabilístico (SAP)</th>
-          <th class="num" onclick="doSort('ma','subir')">Subir</th>
-          <th class="num" onclick="doSort('ma','descer')">Descer</th>
-          <th onclick="doSort('ma','adj')">Acção</th>
-        </tr></thead>
-        <tbody id="maBody"></tbody>
-      </table>
-    </div>
+    <div class="ma-pair-nav" id="maPairNav" style="display:none"></div>
+    <div id="maPairs"></div>
     <div id="maEmpty" class="empty" style="display:none"><div class="empty-i">📑</div><div id="maEmptyMsg">Carrega SAP + Unilog e processa</div></div>
   </div>
   </div><!-- /recon-acerto -->
@@ -2231,7 +2228,9 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.178 — Mínimo e TDE no esperado:</strong> o frete mínimo e a TDE entram no esperado. Os adicionais válidos ficam só com devoluções e reentregas aceites. A validação manual que não é devolução nem reentrega, e a diferença normal até R$ 3, continuam na reconciliação em outros aceites.
+        <strong>Atualização v1.8.180 — Emitir doc acerto sem valor:</strong> cada bloco diz «movimenta do 0099 para o 0011» e a lista de artigo, lote e quantidade. Uma transferência = um bloco (e uma aba no Excel).
+        <br><strong>Atualização v1.8.179 — Última atualização de stock:</strong> em Dados, a linha mostra só SAP e WMS com a data e a hora.
+        <br><strong>Atualização v1.8.178 — Mínimo e TDE no esperado:</strong> o frete mínimo e a TDE entram no esperado. Os adicionais válidos ficam só com devoluções e reentregas aceites. A validação manual que não é devolução nem reentrega, e a diferença normal até R$ 3, continuam na reconciliação em outros aceites.
         <br><strong>Atualização v1.8.177 — Ajustes e vendas líquidas por empresa:</strong> os ajustes de cobrança da DFB (82 CT-e, devoluções e anomalias SAP) deixam de entrar na Q-Brasil. Gravar um mês que só tem venda bruta mantém a venda líquida lançada à mão.
         <br><strong>Atualização v1.8.176 — Q-Brasil e totais do ano:</strong> a Visão mensal da Q-Brasil mostra os 12 meses para lançar vendas líquidas e, sem Excel, as brutas — o custo é só a taxa de saída da NF. Os transportes filtram um ano de cada vez. O mês em curso sai do Total Custo Unilog e do Total Brasil. Um ficheiro Q-Brasil com vários meses reparte cada CT-e pelo mês da data. A Q-Brasil conta o mês por inteiro e deixa de mostrar B2C.
         <br><strong>Atualização v1.8.175 — Visão mensal:</strong> os cabeçalhos partem a linha para se lerem por inteiro, e os meses ficam sempre por ano, de janeiro a dezembro, sem ordenação.
@@ -3100,8 +3099,9 @@ try{console.info('[sb]',SB_URL_IS_PROXY?'proxy':'direct',SB_URL);}catch(_){}
 // );
 // ALTER TABLE logistica_excel_files ENABLE ROW LEVEL SECURITY;
 // CREATE POLICY "anon_all" ON logistica_excel_files FOR ALL TO anon USING (true) WITH CHECK (true);
-const EXCEL_SLOTS={STOCK_SAP:'stock_sap',STOCK_UNILOG:'stock_unilog',INSUMOS_UNILOG:'insumos_unilog',FRETES_CTE:'fretes_cte',FRETES_SAP_NF:'fretes_sap_nf',FRETES_SAP_MAP:'fretes_sap_map',FRETES_QUINZENAL:'fretes_quinzenal',ARMAZEM:'armazem_monthly'};
+const EXCEL_SLOTS={STOCK_SAP:'stock_sap',STOCK_UNILOG:'stock_unilog',STOCK_UPDATE:'stock_last_update',INSUMOS_UNILOG:'insumos_unilog',FRETES_CTE:'fretes_cte',FRETES_SAP_NF:'fretes_sap_nf',FRETES_SAP_MAP:'fretes_sap_map',FRETES_QUINZENAL:'fretes_quinzenal',ARMAZEM:'armazem_monthly'};
 let stockSapFileName='',stockUniFileName='',stockSapBuffer=null,stockUniBuffer=null;
+let stockSapDirty=false,stockUniDirty=false;
 
 function arrayBufferToBase64(buf){
   const bytes=new Uint8Array(buf);
@@ -3119,7 +3119,15 @@ function base64ToArrayBuffer(b64){
 }
 function fmtExcelFileDate(iso){
   if(!iso)return'';
-  return new Date(iso).toLocaleDateString('pt-BR');
+  const d=new Date(iso);
+  if(isNaN(+d))return'';
+  return d.toLocaleDateString('pt-BR')+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
+}
+function stockUpdateFileName(kind){
+  if(kind==='sap')return'so_sap';
+  if(kind==='wms')return'so_wms';
+  if(kind==='both')return'sap_e_wms';
+  return'';
 }
 async function upsertExcelMeta(slot,fileName){
   syncCompanyDepotMap();
@@ -3166,15 +3174,20 @@ function excelStatusPart(rec,label){
   const dt=fmtExcelFileDate(rec.uploaded_at);
   return label+' '+rec.file_name+(dt?' ('+dt+')':'');
 }
+function stockStatusPart(rec,label){
+  if(!rec?.file_name&&!rec?.uploaded_at)return'';
+  const dt=fmtExcelFileDate(rec.uploaded_at);
+  return label+(dt?' ('+dt+')':'');
+}
 async function updateStockFileStatus(){
   const el=document.getElementById('stockFileStatus');
   if(!el)return;
   try{
     const fetchMeta=typeof fetchExcelFileMeta==='function'?fetchExcelFileMeta:fetchExcelFiles;
     const m=await fetchMeta([EXCEL_SLOTS.STOCK_SAP,EXCEL_SLOTS.STOCK_UNILOG]);
-    const parts=[excelStatusPart(m[EXCEL_SLOTS.STOCK_SAP],'SAP:'),excelStatusPart(m[EXCEL_SLOTS.STOCK_UNILOG],'Unilog:')].filter(Boolean);
-    if(parts.length){el.textContent='Último ficheiro: '+parts.join(' · ');el.style.display='block';}
-    else el.style.display='none';
+    const parts=[stockStatusPart(m[EXCEL_SLOTS.STOCK_SAP],'SAP:'),stockStatusPart(m[EXCEL_SLOTS.STOCK_UNILOG],'WMS:')].filter(Boolean);
+    if(parts.length){el.textContent=parts.join(' · ');el.style.display='block';}
+    else{el.textContent='';el.style.display='none';}
   }catch(e){el.style.display='none';}
 }
 async function applyStockFileLabelsFromMeta(){
@@ -4013,6 +4026,7 @@ function loadSap(inp){
           if(document.getElementById('page-recon')?.classList.contains('active'))renderReconPage();
         }catch(rebuildErr){console.warn('[sap] rebuild after upload',rebuildErr);}
       }
+      stockSapDirty=true;
       const mergeLbl=didMerge?' (merge dep. '+nextDeps.map(padSapDepLabel).join(', ')+')':'';
       document.getElementById('sapFn').textContent='✓ '+f.name+mergeLbl;
       document.getElementById('sapZone').classList.add('loaded');
@@ -4058,6 +4072,7 @@ function loadUni(inp){
       }else{
         toast('Unilog: '+uniData.length+' linhas ('+dispN+' em 0011/cl.00)','success');
       }
+      stockUniDirty=true;
       document.getElementById('uniFn').textContent='✓ '+f.name;
       document.getElementById('uniZone').classList.add('loaded');
       checkBtn();
@@ -6767,10 +6782,17 @@ async function processAll(opts={}){
     if(!error){await db.from('logistica_history').insert({company,uploaded_at:procAt,sap_rows:sapData.length,unilog_rows:uniData.length,summary:payload.recon_summary});toast('Guardado ✓','success');}
     else toast('DB: '+error.message,'error');
     try{
+      const sapNow=stockSapDirty||!!stockSapBuffer;
+      const uniNow=stockUniDirty||!!stockUniBuffer;
       if(stockSapBuffer&&stockSapFileName)await upsertExcelBinary(EXCEL_SLOTS.STOCK_SAP,stockSapFileName,stockSapBuffer);
-      else if(stockSapFileName)await upsertExcelMeta(EXCEL_SLOTS.STOCK_SAP,stockSapFileName);
+      else if(sapNow&&stockSapFileName)await upsertExcelMeta(EXCEL_SLOTS.STOCK_SAP,stockSapFileName);
       if(stockUniBuffer&&stockUniFileName)await upsertExcelBinary(EXCEL_SLOTS.STOCK_UNILOG,stockUniFileName,stockUniBuffer);
-      else if(stockUniFileName)await upsertExcelMeta(EXCEL_SLOTS.STOCK_UNILOG,stockUniFileName);
+      else if(uniNow&&stockUniFileName)await upsertExcelMeta(EXCEL_SLOTS.STOCK_UNILOG,stockUniFileName);
+      if(sapNow||uniNow){
+        const kind=sapNow&&uniNow?'both':sapNow?'sap':'wms';
+        await upsertExcelMeta(EXCEL_SLOTS.STOCK_UPDATE,stockUpdateFileName(kind));
+      }
+      stockSapDirty=false;stockUniDirty=false;
       await updateStockFileStatus();
       // Drop binaries after persist — JSON in logistica_stock is the restore source of truth.
       releaseStockExcelBuffers('after-processAll-persist');
@@ -6935,7 +6957,7 @@ function switchCompany(){
   reclamacoes=[];
   // Reset all data
   sapData=null;uniData=null;reconData={};suspData=[];soUnilogData=[];posClasseData=[];vencidoForaDepData=[];vencidoForaDepSapData=[];semValidadeData=[];semValidadeStats=null;valConflData=[];valConflStats=null;validCurtaData=[];validCurtaStats=null;validCurtaEstadoFlt='';valid8mData=[];valid8mStats=null;valid8mEstadoFlt='';prodBomVencData=[];prodBomVencStats=null;vencForaDepStats=null;vencForaDepSapStats=null;suspValidados=new Set();suspValidadosOcultos=0;
-  stockSapFileName='';stockUniFileName='';stockSapBuffer=null;stockUniBuffer=null;
+  stockSapFileName='';stockUniFileName='';stockSapBuffer=null;stockUniBuffer=null;stockSapDirty=false;stockUniDirty=false;
   try{window._rawSapRows=null;window._rawUniRows=null;}catch(_){}
   _stockLoadedCompany=null;_stockLoadPromise=null;
   pecasData=[];
@@ -10959,7 +10981,7 @@ const TABLE_COL_PROFILES={
   pecasTable:['sap','desc','num','numWide','numWide','num','num','numWide','flex','date'],
   histTable:['date','narrow','num','num','num','num'],
   bannerValorGapTable:['sap','ean','desc','num','num','numWide','numWide','numWide','num'],
-  maTable:['dep','sap','ean','desc','lote','num','num','num','num','estado']
+  maTable:['sap','desc','lote','num']
 };
 
 function colResizeKey(table){
@@ -11153,14 +11175,14 @@ function applyResizable(){scheduleColResize();}
   // inventario-acerto.js / mapa-acertos.js are optional — never block app boot on them
   function loadInventarioAcerto() {
     // mapa-acertos first — Acerto Inventário reuses maExportPatchedXlsx / same template
-    load('mapa-acertos.js', 'v=1.0.22', function () {
+    load('mapa-acertos.js', 'v=1.0.25', function () {
       load('inventario-acerto.js', 'v=1.2.21');
       load('limpeza-deposito.js', 'v=1.0.0');
     }, function () {
       load('inventario-acerto.js', 'v=1.2.21');
     });
   }
-  load('fretes.js', 'v=1.8.178', function () {
+  load('fretes.js', 'v=1.8.180', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.47', function () {
       load('total-brasil.js', 'v=1.0.3');
