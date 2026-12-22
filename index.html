@@ -537,6 +537,21 @@ tr.occ-product-row--opt+tr.occ-moves-sub td{background:#fffbeb;}
 #page-armazem .arm-adicionais-matrix .arm-ad-vl-row td{color:var(--muted);font-style:italic;}
 #page-armazem .arm-adicionais-matrix .arm-ad-total-row td{background:#f8fafc;font-weight:700;border-top:2px solid var(--border);}
 #page-armazem .arm-adicionais-matrix .arm-ad-subtotal-col{border-left:1px solid var(--border);font-weight:600;}
+#page-armazem td.arm-adic-ok{background:#ecfdf3;}
+#page-armazem td.arm-adic-nao{background:#fef2f2;}
+#page-armazem td.arm-adic-parcial{background:#fff7ed;}
+#page-armazem td.arm-adic-pend{background:#fffbeb;}
+#page-armazem tr.arm-adic-row-ok td{background:#f0fdf4;}
+#page-armazem tr.arm-adic-row-nao td{background:#fef2f2;}
+#page-armazem tr.arm-adic-row-parcial td{background:#fff7ed;}
+#page-armazem .arm-adic-status{font-size:11px;padding:4px 6px;max-width:130px;border:1px solid var(--border2);border-radius:6px;background:#fff;}
+#page-armazem .arm-adic-valor{width:96px;text-align:right;font-size:11px;padding:4px 6px;border:1px solid var(--border2);border-radius:6px;font-family:var(--mono);}
+#page-armazem .arm-adic-valor:disabled{background:#f8fafc;color:var(--muted);}
+#page-armazem .arm-adic-mark{display:block;font-size:9px;font-weight:700;margin-top:2px;letter-spacing:.02em;}
+#page-armazem td.arm-adic-ok .arm-adic-mark{color:var(--green);}
+#page-armazem td.arm-adic-nao .arm-adic-mark{color:var(--red);}
+#page-armazem td.arm-adic-parcial .arm-adic-mark{color:#c2410c;}
+#page-armazem td.arm-adic-pend .arm-adic-mark{color:#b45309;}
 #page-armazem tr.month-year-row td{background:var(--bg3);font-size:12px;padding-top:10px;border-top:2px solid var(--border2);}
 #page-armazem tr.month-subtotal-row td{background:#f8fafc;font-weight:600;border-top:1px solid var(--border2);}
 #page-armazem tr.month-total-row td{background:#f8fafc;font-weight:700;border-top:2px solid var(--border);}
@@ -618,7 +633,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.184 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.185 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2253,7 +2268,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.184 — Excel das análises:</strong> Avaliação Armazém, Total Custo Unilog e Total Brasil exportam todos os quadros (visão mensal, adicionais por ano, NF, resumo, catálogo) em Excel formatado — valores numéricos, % e totais para trabalhar.
+        <strong>Atualização v1.8.185 — Validação dos adicionais:</strong> em cada adicional de armazenagem (lançamento e aba Adicionais) marcas <strong>Validado</strong>, <strong>Não</strong> ou <strong>Parcial</strong> com o valor aceite. Grava sozinho; o Excel leva o estado e o valor.
+        <br><strong>Atualização v1.8.184 — Excel das análises:</strong> Avaliação Armazém, Total Custo Unilog e Total Brasil exportam todos os quadros (visão mensal, adicionais por ano, NF, resumo, catálogo) em Excel formatado — valores numéricos, % e totais para trabalhar.
         <br><strong>Atualização v1.8.183 — Acerto de lote (311):</strong> o lote de validade mais curta fica SAP = WMS; a diferença que sobrar concentra-se num só lote (o de validade mais longa). Lote já igual não mexe.
         <br><strong>Atualização v1.8.182 — Acerto de lote no mesmo depósito (311):</strong> no mesmo depósito, aponta o mesmo artigo com lotes desalinhados SAP vs WMS. Enche primeiro a validade mais curta e diz a quantidade a movimentar de um lote para o outro.
         <br><strong>Atualização v1.8.181 — Acerto Depósito (311):</strong> o menu passa a chamar-se Acerto Depósito (311).
@@ -2769,6 +2785,8 @@ select.cad-inp{cursor:pointer;}
                 <th class="right" style="width:90px;">Qt serviço</th>
                 <th class="right" style="width:100px;">Valor unit.</th>
                 <th class="right" style="width:110px;">Valor calc.</th>
+                <th class="no-sort" style="width:128px;">Validação</th>
+                <th class="no-sort right" style="width:110px;">Valor aceite</th>
                 <th class="no-sort" style="width:36px;"></th>
               </tr></thead>
               <tbody id="arm-lancEntryBody"></tbody>
@@ -2916,7 +2934,26 @@ select.cad-inp{cursor:pointer;}
       </div>
       <div id="arm-adicionaisEmpty" class="empty"><div class="empty-i">➕</div><div>Sem cobranças adicionais (armazenagem, HE, etiquetagem…)</div></div>
       <div id="arm-adicionaisContent" style="display:none;">
-        <p style="font-size:11px;color:var(--muted);margin:0 0 12px;">Matriz por ano — serviços adicionais (fora da taxa 5,5% NF). <strong>Vendas Liq</strong> é editável na aba Visão mensal. O Excel sai com este quadro (um ano por aba), mais visão mensal, NF, resumo e catálogo — valores e % para trabalhar.</p>
+        <p style="font-size:11px;color:var(--muted);margin:0 0 12px;">Serviços adicionais (fora da taxa 5,5% NF). Marca cada linha <strong>Validado</strong>, <strong>Não</strong> ou <strong>Parcial</strong> (com o valor aceite). Grava sozinho. <strong>Vendas Liq</strong> é editável na aba Visão mensal.</p>
+        <div class="kpis" id="arm-adicValidKpis"></div>
+        <div class="filters">
+          <select id="arm-adicFilter" onchange="typeof renderArmAdicionais==='function'&&renderArmAdicionais()">
+            <option value="">Todos os estados</option>
+            <option value="pendente">Pendentes</option>
+            <option value="ok">Validados</option>
+            <option value="parcial">Parciais</option>
+            <option value="nao">Não validados</option>
+          </select>
+          <span style="font-size:11px;color:var(--muted);">Parcial: o valor aceite é o que entra como conferido.</span>
+        </div>
+        <div class="section-title">Validação dos adicionais</div>
+        <div class="tbl-wrap">
+          <table id="armAdicValidTable" class="arm-sort-table" data-managed-sort="arm">
+            <thead><tr id="arm-adicValidHead"></tr></thead>
+            <tbody id="arm-adicValidBody"></tbody>
+          </table>
+        </div>
+        <div class="section-title">Matriz por ano</div>
         <div id="arm-adicionaisSections"></div>
       </div>
     </div>
@@ -11310,9 +11347,9 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.2.22');
     });
   }
-  load('fretes.js', 'v=1.8.184', function () {
+  load('fretes.js', 'v=1.8.185', function () {
     loadInventarioAcerto();
-    load('armazem.js', 'v=1.0.48', function () {
+    load('armazem.js', 'v=1.0.49', function () {
       load('total-brasil.js', 'v=1.0.4');
       load('insumos.js', 'v=1.0.2', bootApp, bootApp);
     }, function () {

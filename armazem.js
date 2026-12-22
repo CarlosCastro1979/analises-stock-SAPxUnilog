@@ -1,5 +1,5 @@
-// armazem.js v1.0.48 — Excel formatado de todos os quadros da Avaliação Armazém
-const ARMAZEM_JS_VERSION = '1.0.48';
+// armazem.js v1.0.49 — validação dos adicionais (ok / não / parcial + valor)
+const ARMAZEM_JS_VERSION = '1.0.49';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -30,6 +30,7 @@ let armLancamentoDraft = null;
 let armLancamentoSummaryTimer = null;
 let armLancamentoAutosaveTimer = null;
 let armLancamentoSaving = false;
+let armAdicValidAutosaveTimer = null;
 let armLastPersistedJson = '';
 let armNfUploadRows = [];
 const ARM_VENDAS_CACHE_MS = 60_000;
@@ -41,6 +42,7 @@ let armSorts = {
   nf: { col: 'nf', dir: 1 },
   nfUpload: { col: 'nf', dir: 1 },
   adicionais: { col: 'valor', dir: -1 },
+  adicValid: { col: 'mesKey', dir: 1 },
   catalogo: { col: 'servico', dir: 1 }
 };
 
@@ -468,9 +470,10 @@ function catalogLabel(id) {
 }
 
 function armEnsurePack() {
-  if (!armPack) armPack = { version: 3, updatedAt: new Date().toISOString(), months: [], customServices: [] };
+  if (!armPack) armPack = { version: 3, updatedAt: new Date().toISOString(), months: [], customServices: [], adicValid: {} };
   if (!armPack.customServices) armPack.customServices = [];
   if (!armPack.months) armPack.months = [];
+  if (!armPack.adicValid) armPack.adicValid = {};
   return armPack;
 }
 
@@ -705,11 +708,13 @@ function armLancamentoRowHtml(s, idx) {
   const qtyVal = isNf ? fmtArmNum(s.qtde, 2) : fmtArmNum(s.qtde, 2);
   const unitVal = isNf ? fmtArmPct(armNfRate() * 100) : fmtArmNum(s.valorUnit, 2);
   const unitReadonly = isNf ? 'readonly tabindex="-1"' : '';
+  const mesKey = armLancamentoDraft?.mesKey || '';
   return `<tr class="arm-entry-row" data-idx="${idx}">
     <td><select data-field="servico" onchange="armLancamentoServicoChange(${idx})">${armServiceSelectOptions(s.rawName || s.normName)}</select></td>
     <td class="right"><input type="text" data-field="qtde" value="${armEsc(qtyVal)}" oninput="armLancamentoRowPreview(${idx})" onblur="armLancamentoRowCommit(${idx})" style="text-align:right;"></td>
     <td class="right"><input type="text" data-field="unit" value="${armEsc(unitVal)}" ${unitReadonly} oninput="armLancamentoRowPreview(${idx})" onblur="armLancamentoRowCommit(${idx})" style="text-align:right;"></td>
     <td class="right arm-val-calc">${armFmtMoney(s.valor || 0)}</td>
+    ${armAdicValidCellsHtml(mesKey, s, { billed: s.valor, compact: true })}
     <td><button type="button" class="btn bg bs" style="padding:2px 6px;font-size:10px;" onclick="armLancamentoRemoveRow(${idx})" title="Remover">✕</button></td>
   </tr>`;
 }
@@ -793,6 +798,7 @@ function armLancamentoRowPreview(idx) {
   const s = armLancamentoDraft.servicos[idx];
   const valCell = vals.row.querySelector('.arm-val-calc');
   if (valCell) valCell.textContent = armFmtMoney(s.valor || 0);
+  vals.row.querySelectorAll('[data-billed]').forEach(el => { el.dataset.billed = String(s.valor || 0); });
   clearTimeout(armLancamentoSummaryTimer);
   armLancamentoSummaryTimer = setTimeout(armRefreshLancamentoSummary, 120);
   armScheduleLancamentoAutosave();
@@ -813,6 +819,7 @@ function armLancamentoRowCommit(idx) {
   else if (unitInp && s.isNf) unitInp.value = fmtArmPct(armNfRate() * 100);
   const valCell = vals.row.querySelector('.arm-val-calc');
   if (valCell) valCell.textContent = armFmtMoney(s.valor || 0);
+  vals.row.querySelectorAll('[data-billed]').forEach(el => { el.dataset.billed = String(s.valor || 0); });
   armRefreshLancamentoSummary();
   armScheduleLancamentoAutosave();
 }
@@ -895,6 +902,7 @@ function armScheduleLancamentoAutosave() {
 
 /** Company switch: write the pending autosave to the company it was typed for (DOM still shows its rows). */
 function armFlushPendingAutosave() {
+  armFlushAdicValidAutosave();
   if (!armLancamentoAutosaveTimer) return;
   clearTimeout(armLancamentoAutosaveTimer);
   armLancamentoAutosaveTimer = null;
@@ -2338,7 +2346,9 @@ function mergeArmPack(prev, next) {
     updatedAt: new Date().toISOString(),
     months,
     failedFiles: [...(prev.failedFiles || []), ...(next.failedFiles || [])],
-    customServices: [...new Set([...(prev.customServices || []), ...(next.customServices || [])])]
+    customServices: [...new Set([...(prev.customServices || []), ...(next.customServices || [])])],
+    contract: next.contract || prev.contract,
+    adicValid: { ...(prev.adicValid || {}), ...(next.adicValid || {}) }
   });
 }
 
@@ -2363,6 +2373,7 @@ function slimArmPackForPersist(pack) {
     updatedAt: new Date().toISOString(),
     contract: pack.contract || undefined,
     customServices: pack.customServices || [],
+    adicValid: pack.adicValid || {},
     months: (pack.months || []).map(m => {
       const n = armNormalizeMonth({ ...m });
       return {
@@ -2449,6 +2460,7 @@ function parseArmPackFromRec(rec, opts = {}) {
     const pack = JSON.parse(new TextDecoder().decode(base64ToArrayBuffer(b64)));
     if (pack?.months) {
       if (!pack.customServices) pack.customServices = [];
+      if (!pack.adicValid || typeof pack.adicValid !== 'object') pack.adicValid = {};
       pack.months.forEach(m => {
         m.impostos = armNum(m.impostos);
         if (!opts.readOnly) m.nfRows = (m.nfRows || []).map(applySapToArmNf);
@@ -3131,6 +3143,168 @@ function renderArmNf() {
   }
 }
 
+const ARM_ADIC_STATUS = [
+  { id: '', label: 'Pendente' },
+  { id: 'ok', label: 'Validado' },
+  { id: 'parcial', label: 'Parcial' },
+  { id: 'nao', label: 'Não validado' }
+];
+
+function armAdicKey(mesKey, normName) {
+  return String(mesKey || '') + '|' + normalizeServicoName(normName || '');
+}
+
+function armAdicStatusLabel(status) {
+  return (ARM_ADIC_STATUS.find(s => s.id === status) || ARM_ADIC_STATUS[0]).label;
+}
+
+function armGetAdicValid(mesKey, normName) {
+  const e = armPack?.adicValid?.[armAdicKey(mesKey, normName)];
+  if (!e || typeof e !== 'object') return { status: '', valor: null };
+  const status = e.status === 'ok' || e.status === 'nao' || e.status === 'parcial' ? e.status : '';
+  return { status, valor: status ? e.valor : null };
+}
+
+function armAdicAceite(mesKey, normName, billed) {
+  const bill = armNum(billed);
+  const e = armGetAdicValid(mesKey, normName);
+  if (e.status === 'ok') return bill;
+  if (e.status === 'nao') return 0;
+  if (e.status === 'parcial') return armNum(e.valor);
+  return null;
+}
+
+function armSetAdicValid(mesKey, normName, patch) {
+  if (!mesKey || !normName) return;
+  const pack = armEnsurePack();
+  const key = armAdicKey(mesKey, normName);
+  const billed = armNum(patch.billed);
+  let status = patch.status;
+  if (status !== 'ok' && status !== 'nao' && status !== 'parcial') status = '';
+  let valor = null;
+  if (status === 'ok') valor = billed;
+  else if (status === 'nao') valor = 0;
+  else if (status === 'parcial') valor = armNum(patch.valor);
+  if (!status) delete pack.adicValid[key];
+  else pack.adicValid[key] = { status, valor, at: new Date().toISOString() };
+}
+
+function armScheduleAdicValidAutosave() {
+  clearTimeout(armAdicValidAutosaveTimer);
+  armAdicValidAutosaveTimer = setTimeout(() => {
+    armAdicValidAutosaveTimer = null;
+    const co = armCompany();
+    if (!armPack || armPackLoadedCo !== co || armPackCompany !== co) return;
+    persistArmPack(armPack, { company: co, skipIfUnchanged: true })
+      .then(ok => { if (ok && typeof showSaveIndicator === 'function') showSaveIndicator(); })
+      .catch(e => console.warn('[armazem] adicValid autosave', e));
+  }, 1200);
+}
+
+function armFlushAdicValidAutosave() {
+  if (!armAdicValidAutosaveTimer) return;
+  clearTimeout(armAdicValidAutosaveTimer);
+  armAdicValidAutosaveTimer = null;
+  const co = armCompany();
+  if (!armPack || armPackLoadedCo !== co || armPackCompany !== co) return;
+  persistArmPack(armPack, { company: co, skipIfUnchanged: true })
+    .catch(e => console.warn('[armazem] adicValid flush', e));
+}
+
+function armAdicValidCellsHtml(mesKey, svc, opts) {
+  const billed = armNum(opts?.billed != null ? opts.billed : svc?.valor);
+  if (svc?.isNf || svc?.catalogId === 'impostos') {
+    return '<td class="right" style="color:var(--muted)">—</td><td class="right" style="color:var(--muted)">—</td>';
+  }
+  const norm = normalizeServicoName(svc?.normName || svc?.rawName);
+  const e = armGetAdicValid(mesKey, norm);
+  const aceite = armAdicAceite(mesKey, norm, billed);
+  const optsHtml = ARM_ADIC_STATUS.map(s =>
+    `<option value="${s.id}" ${e.status === s.id ? 'selected' : ''}>${s.label}</option>`
+  ).join('');
+  const valorDisabled = e.status !== 'parcial' ? 'disabled' : '';
+  const valorShown = e.status === 'parcial' || e.status === 'ok' || e.status === 'nao'
+    ? (aceite == null ? '' : fmtArmNum(aceite, 2))
+    : '';
+  const ds = `data-mes="${armEsc(mesKey)}" data-norm="${armEsc(norm)}" data-billed="${armEsc(String(billed))}"`;
+  return `<td>
+      <select class="arm-adic-status" ${ds} onchange="armOnAdicStatusChange(this)">${optsHtml}</select>
+    </td>
+    <td class="right">
+      <input type="text" class="arm-adic-valor" ${ds} value="${armEsc(valorShown)}" placeholder="${e.status === 'parcial' ? 'Valor aceite' : ''}" ${valorDisabled} onblur="armOnAdicValorBlur(this)">
+    </td>`;
+}
+
+function armOnAdicStatusChange(sel) {
+  if (!sel) return;
+  const mesKey = sel.dataset.mes || '';
+  const norm = sel.dataset.norm || '';
+  const billed = armNum(sel.dataset.billed);
+  const status = sel.value || '';
+  const valor = status === 'parcial' ? billed : null;
+  armSetAdicValid(mesKey, norm, { status, valor, billed });
+  armScheduleAdicValidAutosave();
+  if (armActiveTab === 'adicionais') renderArmAdicionais();
+  else if (armActiveTab === 'lancamento') {
+    const tr = sel.closest('tr');
+    const inp = tr?.querySelector('.arm-adic-valor');
+    if (inp) {
+      inp.disabled = status !== 'parcial';
+      inp.value = status === 'parcial' || status === 'ok' || status === 'nao'
+        ? fmtArmNum(armAdicAceite(mesKey, norm, billed), 2)
+        : '';
+      inp.placeholder = status === 'parcial' ? 'Valor aceite' : '';
+    }
+  }
+}
+
+function armOnAdicValorBlur(inp) {
+  if (!inp || inp.disabled) return;
+  const mesKey = inp.dataset.mes || '';
+  const norm = inp.dataset.norm || '';
+  const billed = armNum(inp.dataset.billed);
+  const valor = armNum(inp.value);
+  armSetAdicValid(mesKey, norm, { status: 'parcial', valor, billed });
+  inp.value = fmtArmNum(valor, 2);
+  armScheduleAdicValidAutosave();
+  if (armActiveTab === 'adicionais') {
+    const tr = inp.closest('tr');
+    const deltaCell = tr?.querySelector('[data-adic-delta]');
+    if (deltaCell) {
+      const d = valor - billed;
+      deltaCell.textContent = Math.abs(d) < 0.005 ? '—' : armFmtMoney(d);
+    }
+  }
+}
+
+function armCollectAdicValidRows(months) {
+  const rows = [];
+  (months || []).forEach(m => {
+    (m.adicionais || []).forEach(a => {
+      const billed = armNum(a.valor);
+      if (!(billed > 0)) return;
+      const norm = normalizeServicoName(a.normName || a.rawName);
+      const e = armGetAdicValid(m.mesKey, norm);
+      const aceite = armAdicAceite(m.mesKey, norm, billed);
+      rows.push({
+        mesKey: m.mesKey,
+        mesLabel: armMesLabel(m),
+        normName: norm,
+        displayLabel: armServicoDisplayLabel(norm),
+        billed,
+        status: e.status || '',
+        aceite,
+        delta: aceite == null ? null : aceite - billed
+      });
+    });
+  });
+  return rows;
+}
+
+function armAdicFilterValue() {
+  return $arm('adicFilter')?.value || '';
+}
+
 function armMesShortLabel(mesKey) {
   const m = String(mesKey || '').match(/^(\d{4})-(\d{2})$/);
   if (!m) return mesKey || '—';
@@ -3180,7 +3354,12 @@ function renderArmAdicionaisMatrixHtml(year, mesKeys, monthsByKey, services) {
       const v = svc.byMes[mk] || 0;
       const vl = vlByMes.get(mk) || 0;
       if (v > 0) rowTotal += v;
-      return `<td class="right">${v > 0 ? armFmtMoney(v) : '—'}</td>
+      const st = v > 0 ? (armGetAdicValid(mk, svc.normName).status || 'pendente') : '';
+      const cls = st === 'ok' ? 'arm-adic-ok' : st === 'nao' ? 'arm-adic-nao' : st === 'parcial' ? 'arm-adic-parcial' : st === 'pendente' ? 'arm-adic-pend' : '';
+      const mark = st === 'ok' ? 'Validado' : st === 'nao' ? 'Não' : st === 'parcial' ? 'Parcial' : st === 'pendente' ? 'Pendente' : '';
+      const aceite = v > 0 ? armAdicAceite(mk, svc.normName, v) : null;
+      const tip = mark ? ` title="${armEsc(mark)}${aceite != null && st === 'parcial' ? ' · aceite ' + armFmtMoney(aceite) : ''}"` : '';
+      return `<td class="right ${cls}"${tip}>${v > 0 ? armFmtMoney(v) : '—'}${mark ? `<span class="arm-adic-mark">${armEsc(mark)}${st === 'parcial' && aceite != null ? ' ' + armFmtMoney(aceite) : ''}</span>` : ''}</td>
         <td class="right arm-ad-pct-col" title="Valor ÷ Vendas Liq">${v > 0 ? armFmtPctGasto(v, vl) : '—'}</td>`;
     }).join('');
     return `<tr>
@@ -3252,6 +3431,65 @@ function renderArmAdicionais() {
   if (empty) empty.style.display = 'none';
   if (content) content.style.display = 'block';
 
+  const allRows = armCollectAdicValidRows(months);
+  const tot = { n: allRows.length, billed: 0, pend: 0, pendV: 0, ok: 0, okV: 0, par: 0, parB: 0, parA: 0, nao: 0, naoV: 0 };
+  allRows.forEach(r => {
+    tot.billed += r.billed;
+    if (r.status === 'ok') { tot.ok++; tot.okV += r.billed; }
+    else if (r.status === 'nao') { tot.nao++; tot.naoV += r.billed; }
+    else if (r.status === 'parcial') { tot.par++; tot.parB += r.billed; tot.parA += armNum(r.aceite); }
+    else { tot.pend++; tot.pendV += r.billed; }
+  });
+  const kpis = $arm('adicValidKpis');
+  if (kpis) {
+    kpis.innerHTML =
+      `<div class="kpi${tot.pend ? ' flag' : ''}"><div class="label">Pendentes</div><div class="value">${tot.pend}</div><div class="sub">${armFmtMoney(tot.pendV)}</div></div>` +
+      `<div class="kpi"><div class="label">Validados</div><div class="value">${tot.ok}</div><div class="sub">${armFmtMoney(tot.okV)}</div></div>` +
+      `<div class="kpi"><div class="label">Parciais</div><div class="value">${tot.par}</div><div class="sub">aceite ${armFmtMoney(tot.parA)} · cobrado ${armFmtMoney(tot.parB)}</div></div>` +
+      `<div class="kpi${tot.nao ? ' flag' : ''}"><div class="label">Não validados</div><div class="value">${tot.nao}</div><div class="sub">${armFmtMoney(tot.naoV)}</div></div>`;
+  }
+
+  const filter = armAdicFilterValue();
+  let list = allRows.filter(r => {
+    if (!filter) return true;
+    if (filter === 'pendente') return !r.status;
+    return r.status === filter;
+  });
+  list = armApplySort(list, 'adicValid', {
+    mesKey: r => r.mesKey,
+    servico: r => r.displayLabel,
+    billed: r => r.billed,
+    status: r => r.status || 'pendente',
+    aceite: r => r.aceite == null ? -Infinity : r.aceite,
+    delta: r => r.delta == null ? -Infinity : r.delta
+  });
+
+  const thead = $arm('adicValidHead');
+  if (thead) {
+    thead.innerHTML =
+      sortTh('adicValid', 'mesKey', 'Mês') +
+      sortTh('adicValid', 'servico', 'Serviço') +
+      sortTh('adicValid', 'billed', 'Valor Unilog', 'right') +
+      sortTh('adicValid', 'status', 'Validação') +
+      sortTh('adicValid', 'aceite', 'Valor aceite', 'right') +
+      sortTh('adicValid', 'delta', 'Δ aceite', 'right');
+  }
+  const body = $arm('adicValidBody');
+  if (body) {
+    body.innerHTML = list.map(r => {
+      const rowCls = r.status === 'ok' ? 'arm-adic-row-ok' : r.status === 'nao' ? 'arm-adic-row-nao' : r.status === 'parcial' ? 'arm-adic-row-parcial' : '';
+      const d = r.delta;
+      const dTxt = d == null || Math.abs(d) < 0.005 ? '—' : armFmtMoney(d);
+      return `<tr class="${rowCls}">
+        <td>${armEsc(r.mesLabel)}</td>
+        <td>${armEsc(r.displayLabel)}</td>
+        <td class="right">${armFmtMoney(r.billed)}</td>
+        ${armAdicValidCellsHtml(r.mesKey, { normName: r.normName }, { billed: r.billed })}
+        <td class="right" data-adic-delta>${dTxt}</td>
+      </tr>`;
+    }).join('') || `<tr><td colspan="6" style="color:var(--muted)">Nenhum adicional neste filtro.</td></tr>`;
+  }
+
   const serviceMap = armAdicionaisPivotServices(months);
   const byYear = {};
   months.forEach(m => {
@@ -3274,6 +3512,7 @@ function renderArmAdicionais() {
 
   if (sections) sections.innerHTML = html;
   if (typeof scheduleColResize === 'function') scheduleColResize();
+  if (typeof scheduleTableSort === 'function') scheduleTableSort();
 }
 
 function renderArmCatalogo() {
@@ -3834,17 +4073,24 @@ function armAdicionaisLinhasAoa(months) {
   const aoa = [
     ['Adicionais — linhas — ' + armCompany()],
     [],
-    ['Mês', 'Serviço', 'Valor', 'Qtde', '% s/ vendas líq.']
+    ['Mês', 'Serviço', 'Valor', 'Qtde', '% s/ vendas líq.', 'Validação', 'Valor aceite', 'Δ aceite']
   ];
   (months || []).forEach(m => {
     const vl = armGetVendasLiq(m);
     (m.adicionais || []).forEach(a => {
+      const billed = armNum(a.valor);
+      const norm = a.normName || a.rawName;
+      const e = armGetAdicValid(m.mesKey, norm);
+      const aceite = billed > 0 ? armAdicAceite(m.mesKey, norm, billed) : null;
       aoa.push([
         armMesLabel(m),
-        armServicoDisplayLabel(a.normName || a.rawName),
+        armServicoDisplayLabel(norm),
         armXlAmt(a.valor),
         armXlAmt(a.qtde),
-        armXlPct(a.valor, vl)
+        armXlPct(a.valor, vl),
+        billed > 0 ? armAdicStatusLabel(e.status) : '',
+        aceite == null ? null : Math.round(aceite * 100) / 100,
+        aceite == null ? null : Math.round((aceite - billed) * 100) / 100
       ]);
     });
   });
@@ -3871,7 +4117,7 @@ function exportArmazemWorkbook() {
     armAppendAoaSheet(wb, used, sh.name, sh.aoa, { cols: sh.cols, freeze: sh.freeze });
   });
   armAppendAoaSheet(wb, used, 'Adic linhas', armAdicionaisLinhasAoa(months), {
-    cols: [16, 42, 14, 12, 14],
+    cols: [16, 42, 14, 12, 14, 16, 14, 12],
     freeze: freezeTop
   });
 
@@ -3910,6 +4156,8 @@ function armClearCompanyState() {
   armFlushPendingAutosave();
   clearTimeout(armContractAutosaveTimer);
   armContractAutosaveTimer = null;
+  clearTimeout(armAdicValidAutosaveTimer);
+  armAdicValidAutosaveTimer = null;
   armPack = null;
   armPackCompany = null;
   armPackLoadedCo = null;
@@ -4119,6 +4367,8 @@ window.armDoSort = armDoSort;
 window.armSetCatalog = armSetCatalog;
 window.exportArmazemWorkbook = exportArmazemWorkbook;
 window.armWriteWorkbook = armWriteWorkbook;
+window.armOnAdicStatusChange = armOnAdicStatusChange;
+window.armOnAdicValorBlur = armOnAdicValorBlur;
 window.armInvalidateVendasCache = armInvalidateVendasCache;
 window.armLancamentoRowChange = armLancamentoRowChange;
 window.armLancamentoRowPreview = armLancamentoRowPreview;
