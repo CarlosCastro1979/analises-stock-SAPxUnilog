@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  const INVENTARIO_ACERTO_JS_VERSION = '1.2.21';
+  const INVENTARIO_ACERTO_JS_VERSION = '1.2.22';
   const INVENTARIO_ACERTO_DEPOTS = ['8', '99', '11', '22', '44'];
   const INVENTARIO_ACERTO_SHEETS = { 8: '0008', 99: '0099', 11: '0011', 22: '0022', 44: '0044' };
   const IA_SLOTS = {
@@ -1774,7 +1774,7 @@
     global['renderInv_' + p] = function () { iaRender(p); };
   });
   global.syncInventarioAcertoNav = function () {
-    iaShowDfb(['it-inv-dados', 'it-inv-ss', 'it-inventario-acerto', 'it-inv-sf', 'it-inv-wf', 'it-inv-sw', 'it-inv-val', 'it-acerto-sem-valor']);
+    iaShowDfb(['it-inv-dados', 'it-inv-ss', 'it-inventario-acerto', 'it-inv-sf', 'it-inv-wf', 'it-inv-sw', 'it-inv-val', 'it-acerto-sem-valor', 'it-acerto-lote']);
     const limpeza = document.getElementById('it-limpeza-deposito');
     if (limpeza) limpeza.style.display = '';
   };
