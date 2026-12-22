@@ -1,7 +1,7 @@
 /* Mapa Acertos — movimentação SAP 1 depósito → 1 depósito (mesmo artigo+lote; Unilog já moveu no WMS) */
 (function (global) {
   'use strict';
-  const MAPA_ACERTOS_JS_VERSION = '1.0.28';
+  const MAPA_ACERTOS_JS_VERSION = '1.0.29';
   /** Gray fill style ids (cols A–O) injected for inventário «criar em SAP» rows. */
   let _maGrayStyles = null;
   /** Red fill style ids for inventário rows without a SAP code. */
@@ -1625,64 +1625,53 @@
   }
   /**
    * Mesmo artigo, mesmo depósito: só lotes com SAP ≠ WMS.
-   * Lote já igual não é origem nem destino. Qtd = min(excesso SAP, falta SAP).
-   * Enche primeiro validade mais curta; tira dos de validade mais longa.
+   * Acerta por completo o lote de validade mais curta (SAP = WMS).
+   * A diferença que sobrar (total SAP ≠ WMS) fica toda no lote de validade mais longa.
+   * Lote já igual não é mexido. Não move mais SAP do que o lote origem tem.
    */
   function mlMatchLotTransfers(lots) {
-    const sources = [];
-    const sinks = [];
+    const states = [];
     (lots || []).forEach(function (L) {
       const sap = Number(L.qt_sap) || 0;
       const uni = Number(L.qt_uni) || 0;
-      const delta = sap - uni;
-      if (Math.abs(delta) <= MA_BALANCE_EPS) return;
-      const row = {
+      if (Math.abs(sap - uni) <= MA_BALANCE_EPS) return;
+      states.push({
         lote: L.lote || '',
-        remain: 0,
+        sap: sap,
+        uni: uni,
         valTs: mlValTs(L.validade),
         validade: L.validade || '',
-      };
-      if (delta > MA_BALANCE_EPS) {
-        row.remain = delta;
-        sources.push(row);
-      } else {
-        row.remain = -delta;
-        sinks.push(row);
-      }
+      });
     });
-    if (!sources.length || !sinks.length) return [];
-    sinks.sort(function (a, b) {
+    if (states.length < 2) return [];
+    states.sort(function (a, b) {
       const v = a.valTs - b.valTs;
       if (v) return v;
       return String(a.lote).localeCompare(String(b.lote), 'pt');
     });
-    sources.sort(function (a, b) {
-      const v = b.valTs - a.valTs;
-      if (v) return v;
-      return String(a.lote).localeCompare(String(b.lote), 'pt');
-    });
+    const holder = states[states.length - 1];
     const out = [];
-    var so, si, take;
-    for (so = 0; so < sinks.length; so++) {
-      if (sinks[so].remain <= MA_BALANCE_EPS) continue;
-      for (si = 0; si < sources.length; si++) {
-        if (sources[si].remain <= MA_BALANCE_EPS) continue;
-        if (String(sources[si].lote) === String(sinks[so].lote)) continue;
-        take = maRound3(Math.min(sources[si].remain, sinks[so].remain));
-        if (take <= 0) continue;
-        out.push({
-          fromLote: sources[si].lote,
-          toLote: sinks[so].lote,
-          fromVal: sources[si].validade,
-          toVal: sinks[so].validade,
-          fromValTs: sources[si].valTs,
-          toValTs: sinks[so].valTs,
-          qty: take,
-        });
-        sources[si].remain -= take;
-        sinks[so].remain -= take;
-        if (sinks[so].remain <= MA_BALANCE_EPS) break;
-      }
+    function emit(from, to, qty) {
+      qty = maRound3(qty);
+      if (qty <= MA_BALANCE_EPS) return;
+      if (String(from.lote) === String(to.lote)) return;
+      out.push({
+        fromLote: from.lote,
+        toLote: to.lote,
+        fromVal: from.validade,
+        toVal: to.validade,
+        fromValTs: from.valTs,
+        toValTs: to.valTs,
+        qty: qty,
+      });
+      from.sap -= qty;
+      to.sap += qty;
+    }
+    for (var i = 0; i < states.length - 1; i++) {
+      const lot = states[i];
+      const d = maRound3(lot.sap - lot.uni);
+      if (d > MA_BALANCE_EPS) emit(lot, holder, Math.min(d, lot.sap));
+      else if (d < -MA_BALANCE_EPS) emit(holder, lot, Math.min(-d, holder.sap));
     }
     return out;
   }
@@ -1889,7 +1878,7 @@
     el.innerHTML =
       '<div class="kpi"><div class="kl">Depósitos</div><div class="kv y">' + fmt(deps) + '</div><div class="ks">311 no mesmo depósito</div></div>' +
       '<div class="kpi"><div class="kl">Movimentos</div><div class="kv">' + fmt(rows.length) + '</div><div class="ks">' + fmt(arts) + ' artigos · lote → lote</div></div>' +
-      '<div class="kpi"><div class="kl">Qtd a movimentar</div><div class="kv">' + fmt(maRound3(qty)) + '</div><div class="ks">validade curta primeiro</div></div>';
+      '<div class="kpi"><div class="kl">Qtd a movimentar</div><div class="kv">' + fmt(maRound3(qty)) + '</div><div class="ks">curta alinhada · resto num lote</div></div>';
   }
 
   function renderMapaLoteTable(rows) {
@@ -1944,7 +1933,7 @@
         '<div class="ma-pair-hd">' +
           '<div>' +
             '<div class="ma-pair-title">Acerto de lote no depósito <span class="ma-dep ma-dep-to">' + maDepotSheet(dk) + '</span></div>' +
-            '<div class="ma-pair-meta">' + fmt(list.length) + ' movimento' + (list.length === 1 ? '' : 's') + ' · ' + fmt(maRound3(qty)) + ' un. · validade curta primeiro</div>' +
+            '<div class="ma-pair-meta">' + fmt(list.length) + ' movimento' + (list.length === 1 ? '' : 's') + ' · ' + fmt(maRound3(qty)) + ' un. · validade curta alinhada</div>' +
           '</div>' +
           '<button type="button" class="btn bg bs" onclick="mlCopyDepotList(\'' + maXmlEsc(dk) + '\')">Copiar lista</button>' +
         '</div>' +
