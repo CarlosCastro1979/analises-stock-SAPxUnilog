@@ -1,5 +1,5 @@
-// armazem.js v1.0.51 — autosave ao sair / mudar de empresa (lançamento, NF, vendas)
-const ARMAZEM_JS_VERSION = '1.0.51';
+// armazem.js v1.0.52 — Q-BRASIL Jan–Abr numa NF de armazenagem (Abril)
+const ARMAZEM_JS_VERSION = '1.0.52';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -4248,6 +4248,14 @@ function armAdicionaisLinhasAoa(months) {
 const ARM_CTRL_NF_SLOT = 'armazem_nf_unilog';
 const ARM_CTRL_NF_SAVE_MS = 1000;
 const ARM_CTRL_NF_TOL = 1;
+/** Q-BRASIL: a Unilog faturou em Abr/2026 o apurado de Jan–Abr (excepção única, igual aos fretes). */
+const ARM_CTRL_NF_QB_BUNDLE_MONTHS = ['2026-01', '2026-02', '2026-03', '2026-04'];
+const ARM_CTRL_NF_QB_BUNDLE_INVOICE_MES = '2026-04';
+
+function armCtrlNfQbBundleRole(mesKey) {
+  if (!armIsQbrasil() || !ARM_CTRL_NF_QB_BUNDLE_MONTHS.includes(mesKey)) return '';
+  return mesKey === ARM_CTRL_NF_QB_BUNDLE_INVOICE_MES ? 'invoice' : 'covered';
+}
 /** co → { mesKey: { nf, valor, updatedAt } } */
 const armCtrlNfByCo = {};
 const armCtrlNfLoaded = new Set();
@@ -4413,17 +4421,42 @@ function armBuildCtrlNfRows(year) {
     const month = months[mesKey] || { mesKey, servicos: [], adicionais: [] };
     const e = entries[mesKey] || { nf: '', valor: 0 };
     const total = armNum(e.valor);
-    const bruto = armGetMonthPagoComImp(month);
-    const liq = armGetMonthPagoComImpAjustado(month);
+    const brutoMonth = armGetMonthPagoComImp(month);
+    const liqMonth = armGetMonthPagoComImpAjustado(month);
+    const role = armCtrlNfQbBundleRole(mesKey);
+    let bruto = brutoMonth;
+    let liq = liqMonth;
+    let compareTotal = total;
+    let note = '';
+    if (role === 'invoice') {
+      bruto = ARM_CTRL_NF_QB_BUNDLE_MONTHS.reduce((s, k) => {
+        const m = months[k] || { mesKey: k, servicos: [], adicionais: [] };
+        return s + armGetMonthPagoComImp(m);
+      }, 0);
+      liq = ARM_CTRL_NF_QB_BUNDLE_MONTHS.reduce((s, k) => {
+        const m = months[k] || { mesKey: k, servicos: [], adicionais: [] };
+        return s + armGetMonthPagoComImpAjustado(m);
+      }, 0);
+      compareTotal = ARM_CTRL_NF_QB_BUNDLE_MONTHS.reduce((s, k) => s + armNum((entries[k] || {}).valor), 0);
+      note = 'Apurado Jan–Abr (excepção Q-BRASIL)';
+    } else if (role === 'covered') {
+      note = 'Faturado na NF de Abr/2026';
+    }
+    const hasNf = role === 'invoice' ? compareTotal > 0 : (role === 'covered' ? false : !!total);
     return {
       mesKey,
       mesLabel: armMesLabel(mesKey),
       nf: String(e.nf || '').trim(),
       valor: total,
+      compareTotal,
       bruto,
       liq,
-      difBruto: total ? total - bruto : null,
-      difLiq: total ? total - liq : null
+      brutoMonth,
+      liqMonth,
+      role,
+      note,
+      difBruto: hasNf ? compareTotal - bruto : null,
+      difLiq: hasNf ? compareTotal - liq : null
     };
   });
   return armApplySort(rows, 'ctrlNf', {
@@ -4442,8 +4475,8 @@ function armCtrlNfTotals(rows) {
   return {
     n: comNf.length,
     valor: rows.reduce((s, r) => s + r.valor, 0),
-    bruto: rows.reduce((s, r) => s + r.bruto, 0),
-    liq: rows.reduce((s, r) => s + r.liq, 0),
+    bruto: rows.reduce((s, r) => s + (r.brutoMonth != null ? r.brutoMonth : r.bruto), 0),
+    liq: rows.reduce((s, r) => s + (r.liqMonth != null ? r.liqMonth : r.liq), 0),
     difBruto: comNf.length ? comNf.reduce((s, r) => s + r.difBruto, 0) : null,
     difLiq: comNf.length ? comNf.reduce((s, r) => s + r.difLiq, 0) : null
   };
@@ -4478,18 +4511,33 @@ function armCtrlNfFootHtml(rows) {
   </tr>`;
 }
 
+function armPaintCtrlNfCells(tr, row) {
+  if (!tr || !row) return;
+  const cells = tr.querySelectorAll('td');
+  if (cells[0]) {
+    cells[0].innerHTML = `<strong>${armEsc(row.mesLabel)}</strong>${row.note ? `<div style="font-size:10px;color:var(--muted);margin-top:2px;">${armEsc(row.note)}</div>` : ''}`;
+  }
+  if (cells[3]) {
+    cells[3].textContent = row.bruto ? armFmtMoney(row.bruto) : '—';
+    cells[3].title = row.role === 'invoice' ? 'Soma do apurado Jan–Abr/2026' : '';
+  }
+  if (cells[4]) cells[4].innerHTML = armCtrlNfDifHtml(row.difBruto);
+  if (cells[5]) {
+    cells[5].textContent = row.liq ? armFmtMoney(row.liq) : '—';
+    cells[5].title = row.role === 'invoice' ? 'Soma do apurado Jan–Abr/2026' : '';
+  }
+  if (cells[6]) cells[6].innerHTML = armCtrlNfDifHtml(row.difLiq);
+}
+
 function armPaintCtrlNfRow(mesKey) {
-  const tr = $arm('ctrlNfBody')?.querySelector(`tr[data-mes="${mesKey}"]`);
-  if (!tr) return;
   const year = armCtrlNfYear;
   const rows = armBuildCtrlNfRows(year);
-  const row = rows.find(r => r.mesKey === mesKey);
-  if (!row) return;
-  const cells = tr.querySelectorAll('td');
-  if (cells[3]) cells[3].textContent = row.bruto ? armFmtMoney(row.bruto) : '—';
-  if (cells[4]) cells[4].innerHTML = armCtrlNfDifHtml(row.difBruto);
-  if (cells[5]) cells[5].textContent = row.liq ? armFmtMoney(row.liq) : '—';
-  if (cells[6]) cells[6].innerHTML = armCtrlNfDifHtml(row.difLiq);
+  const keys = armCtrlNfQbBundleRole(mesKey) ? ARM_CTRL_NF_QB_BUNDLE_MONTHS : [mesKey];
+  keys.forEach(k => {
+    const tr = $arm('ctrlNfBody')?.querySelector(`tr[data-mes="${k}"]`);
+    const row = rows.find(r => r.mesKey === k);
+    armPaintCtrlNfCells(tr, row);
+  });
   const foot = $arm('ctrlNfFoot');
   if (foot) foot.innerHTML = armCtrlNfFootHtml(rows);
   armPaintCtrlNfKpis(rows);
@@ -4546,18 +4594,24 @@ function renderArmCtrlNf(force) {
     table.dataset.managedSort = 'arm';
     armEnsureTableCols(table, 7);
   }
+  const hint = $arm('ctrlNfHint');
+  if (hint) {
+    hint.textContent = armIsQbrasil()
+      ? 'Uma NF de armazenagem por mês (já com imposto). Na Q-BRASIL, Abril 2026 compara a NF com a soma do apurado de Janeiro a Abril (a Unilog faturou os quatro meses de uma vez). Janeiro a Março não entram na diferença.'
+      : 'Uma NF de armazenagem por mês (já com imposto). Grava sozinho. A primeira diferença é NF − apurado como cobrado. A segunda é NF − apurado depois da validação dos adicionais. Positivo: a Unilog faturou mais.';
+  }
   const rows = armBuildCtrlNfRows(year);
-  body.innerHTML = rows.map(r => `<tr data-mes="${armEsc(r.mesKey)}">
-    <td><strong>${armEsc(r.mesLabel)}</strong></td>
+  body.innerHTML = rows.map(r => `<tr data-mes="${armEsc(r.mesKey)}"${r.role ? ` data-bundle="${armEsc(r.role)}"` : ''}>
+    <td><strong>${armEsc(r.mesLabel)}</strong>${r.note ? `<div style="font-size:10px;color:var(--muted);margin-top:2px;">${armEsc(r.note)}</div>` : ''}</td>
     <td>
       <input class="cad-inp" style="width:120px" data-mes="${armEsc(r.mesKey)}" data-f="nf" value="${armEsc(r.nf)}" placeholder="Nº da NF" aria-label="Número da NF ${armEsc(r.mesLabel)}" oninput="armOnCtrlNfInput(this)">
     </td>
     <td class="right">
       <input class="cad-inp" style="width:130px;text-align:right" inputmode="decimal" data-mes="${armEsc(r.mesKey)}" data-f="valor" value="${armEsc(armFmtCtrlNfValor(r.valor))}" placeholder="Valor R$" aria-label="Valor da NF ${armEsc(r.mesLabel)}" oninput="armOnCtrlNfInput(this)" onblur="armOnCtrlNfValorBlur(this)">
     </td>
-    <td class="right">${r.bruto ? armFmtMoney(r.bruto) : '—'}</td>
+    <td class="right" title="${r.role === 'invoice' ? 'Soma do apurado Jan–Abr/2026' : ''}">${r.bruto ? armFmtMoney(r.bruto) : '—'}</td>
     <td class="right">${armCtrlNfDifHtml(r.difBruto)}</td>
-    <td class="right">${r.liq ? armFmtMoney(r.liq) : '—'}</td>
+    <td class="right" title="${r.role === 'invoice' ? 'Soma do apurado Jan–Abr/2026' : ''}">${r.liq ? armFmtMoney(r.liq) : '—'}</td>
     <td class="right">${armCtrlNfDifHtml(r.difLiq)}</td>
   </tr>`).join('');
   const foot = $arm('ctrlNfFoot');
@@ -4614,7 +4668,7 @@ function exportArmCtrlNfExcel() {
     ['Controlo de NF — Armazém ' + armCompany() + (year ? ' · ' + year : '')],
     ['Mês', 'Nº NF', 'Valor NF', 'Apurado s/ ajustes', 'Dif. s/ ajustes', 'Apurado c/ ajustes', 'Dif. c/ ajustes'],
     ...rows.map(r => [
-      r.mesLabel, r.nf || '', r.valor || null, r.bruto || null,
+      r.note ? r.mesLabel + ' — ' + r.note : r.mesLabel, r.nf || '', r.valor || null, r.bruto || null,
       r.difBruto, r.liq || null, r.difLiq
     ]),
     ['Total', '', t.valor || null, t.bruto || null, t.difBruto, t.liq || null, t.difLiq]
@@ -4635,7 +4689,7 @@ function armCtrlNfExportAoa(months) {
     ['Controlo de NF — Armazém ' + armCompany()],
     [],
     ['Mês', 'Nº NF', 'Valor NF', 'Apurado s/ ajustes', 'Dif. s/ ajustes', 'Apurado c/ ajustes', 'Dif. c/ ajustes'],
-    ...rows.map(r => [r.mesLabel, r.nf || '', r.valor || null, r.bruto || null, r.difBruto, r.liq || null, r.difLiq]),
+    ...rows.map(r => [r.note ? r.mesLabel + ' — ' + r.note : r.mesLabel, r.nf || '', r.valor || null, r.bruto || null, r.difBruto, r.liq || null, r.difLiq]),
     ['Total', '', t.valor || null, t.bruto || null, t.difBruto, t.liq || null, t.difLiq]
   ];
 }
