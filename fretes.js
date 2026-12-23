@@ -12185,6 +12185,17 @@ const NF_UNI_COLUMNS = [
   { key: 'difLiq', label: 'Dif. c/ ajustes', right: true, title: 'Total NF − apurado com ajustes. Positivo: a Unilog faturou mais do que o que fica a pagar.' }
 ];
 
+/** Q-BRASIL: a Unilog faturou em Abr/2026 o apurado de Jan–Abr (excepção única). */
+const NF_UNI_QB_BUNDLE_MONTHS = ['2026-01', '2026-02', '2026-03', '2026-04'];
+const NF_UNI_QB_BUNDLE_INVOICE_MES = '2026-04';
+const NF_UNI_QB_BUNDLE_CANAL = 'B2B';
+
+function nfUniQbBundleRole(mes, canal) {
+  if (!fteIsQbrasil() || canal !== NF_UNI_QB_BUNDLE_CANAL) return '';
+  if (!NF_UNI_QB_BUNDLE_MONTHS.includes(mes)) return '';
+  return mes === NF_UNI_QB_BUNDLE_INVOICE_MES ? 'invoice' : 'covered';
+}
+
 function nfUniCanais() { return fteIsQbrasil() ? ['B2B'] : ['B2B', 'B2C']; }
 function nfUniMap(co = fteCompany()) { return nfUniByCo[co] || (nfUniByCo[co] = {}); }
 function nfUniIsBlank(e) { return !e || (!String(e.nf || '').trim() && !num(e.valor)); }
@@ -12323,13 +12334,28 @@ function buildNfUniRows() {
   meses.forEach(mes => nfUniCanais().forEach(canal => {
     const list = all.filter(e => e.mesKey === mes && e.canal === canal);
     const total = list.reduce((s, e) => s + num(e.valor), 0);
-    const bruto = maps[canal]?.bruto[mes] || 0;
-    const liq = maps[canal]?.liq[mes] || 0;
+    const brutoMonth = maps[canal]?.bruto[mes] || 0;
+    const liqMonth = maps[canal]?.liq[mes] || 0;
+    const role = nfUniQbBundleRole(mes, canal);
+    let bruto = brutoMonth;
+    let liq = liqMonth;
+    let compareTotal = total;
+    let note = '';
+    if (role === 'invoice') {
+      bruto = NF_UNI_QB_BUNDLE_MONTHS.reduce((s, k) => s + (maps[canal]?.bruto[k] || 0), 0);
+      liq = NF_UNI_QB_BUNDLE_MONTHS.reduce((s, k) => s + (maps[canal]?.liq[k] || 0), 0);
+      compareTotal = all.filter(e => e.canal === canal && NF_UNI_QB_BUNDLE_MONTHS.includes(e.mesKey))
+        .reduce((s, e) => s + num(e.valor), 0);
+      note = 'Apurado Jan–Abr (excepção Q-BRASIL)';
+    } else if (role === 'covered') {
+      note = 'Faturado na NF de Abr/2026';
+    }
+    const hasNf = role === 'invoice' ? compareTotal > 0 : (role === 'covered' ? false : total > 0);
     rows.push({
-      mes, canal, list, total, bruto, liq,
+      mes, canal, list, total, compareTotal, bruto, liq, brutoMonth, liqMonth, role, note,
       nfs: list.map(e => e.nf).filter(Boolean).join(', '),
-      difBruto: total ? total - bruto : null,
-      difLiq: total ? total - liq : null
+      difBruto: hasNf ? compareTotal - bruto : null,
+      difLiq: hasNf ? compareTotal - liq : null
     });
   }));
   const { col, dir } = nfUniSort;
@@ -12351,8 +12377,8 @@ function nfUniTotals(rows) {
   const comNf = rows.filter(r => r.difBruto != null);
   return {
     total: rows.reduce((s, r) => s + r.total, 0),
-    bruto: rows.reduce((s, r) => s + r.bruto, 0),
-    liq: rows.reduce((s, r) => s + r.liq, 0),
+    bruto: rows.reduce((s, r) => s + (r.brutoMonth != null ? r.brutoMonth : r.bruto), 0),
+    liq: rows.reduce((s, r) => s + (r.liqMonth != null ? r.liqMonth : r.liq), 0),
     difBruto: comNf.length ? comNf.reduce((s, r) => s + r.difBruto, 0) : null,
     difLiq: comNf.length ? comNf.reduce((s, r) => s + r.difLiq, 0) : null
   };
@@ -12380,9 +12406,16 @@ function refreshNfUniTotals() {
   rows.forEach(r => {
     const tr = body?.querySelector(`tr[data-row="${r.mes}|${r.canal}"]`);
     if (!tr) return;
-    tr.querySelector('.nfu-total').textContent = r.total ? fmtMoney(r.total) : '-';
-    tr.querySelector('.nfu-difBruto').innerHTML = nfUniDifHtml(r.difBruto);
-    tr.querySelector('.nfu-difLiq').innerHTML = nfUniDifHtml(r.difLiq);
+    const totEl = tr.querySelector('.nfu-total');
+    if (totEl) totEl.textContent = r.total ? fmtMoney(r.total) : '-';
+    const brutoEl = tr.querySelector('.nfu-bruto');
+    if (brutoEl) brutoEl.textContent = r.bruto ? fmtMoney(r.bruto) : '-';
+    const liqEl = tr.querySelector('.nfu-liq');
+    if (liqEl) liqEl.textContent = r.liq ? fmtMoney(r.liq) : '-';
+    const dBruto = tr.querySelector('.nfu-difBruto');
+    if (dBruto) dBruto.innerHTML = nfUniDifHtml(r.difBruto);
+    const dLiq = tr.querySelector('.nfu-difLiq');
+    if (dLiq) dLiq.innerHTML = nfUniDifHtml(r.difLiq);
   });
   if ($('nfUniFoot')) $('nfUniFoot').innerHTML = nfUniFootHtml(rows);
   paintNfUniDup();
@@ -12459,17 +12492,17 @@ function renderNfUni(force) {
   body.dataset.co = viewKey;
   renderSortableHead('nfUniHead', NF_UNI_COLUMNS, nfUniSort, () => renderNfUni(true));
   const rows = buildNfUniRows();
-  body.innerHTML = rows.map(r => `<tr data-row="${r.mes}|${r.canal}">
-    <td><strong>${fmtMesLabel(r.mes)}</strong></td><td>${r.canal}</td>
+  body.innerHTML = rows.map(r => `<tr data-row="${r.mes}|${r.canal}"${r.role ? ` data-bundle="${r.role}"` : ''}>
+    <td><strong>${fmtMesLabel(r.mes)}</strong>${r.note ? `<div style="font-size:10px;color:var(--muted);margin-top:2px;">${fteEscAttr(r.note)}</div>` : ''}</td><td>${r.canal}</td>
     <td>${r.list.map(e => `<div style="display:flex;gap:6px;margin-bottom:4px;">
       <input class="cad-inp" style="width:120px" data-id="${fteEscAttr(e.id)}" data-f="nf" value="${fteEscAttr(e.nf)}" placeholder="Nº da NF" aria-label="Número da NF">
       <input class="cad-inp" style="width:130px;text-align:right" inputmode="decimal" data-id="${fteEscAttr(e.id)}" data-f="valor" value="${fmtNfUniValor(e.valor)}" placeholder="Valor R$" aria-label="Valor da NF">
       <button type="button" class="btn bg bs" data-act="del" data-id="${fteEscAttr(e.id)}" title="Apagar esta NF" aria-label="Apagar esta NF">✕</button></div>`).join('')}
       <button type="button" class="btn bg bs" data-act="add">+ NF</button></td>
     <td class="right nfu-total">${r.total ? fmtMoney(r.total) : '-'}</td>
-    <td class="right">${r.bruto ? fmtMoney(r.bruto) : '-'}</td>
+    <td class="right nfu-bruto" title="${r.role === 'invoice' ? 'Soma do apurado Jan–Abr/2026' : ''}">${r.bruto ? fmtMoney(r.bruto) : '-'}</td>
     <td class="right nfu-difBruto">${nfUniDifHtml(r.difBruto)}</td>
-    <td class="right">${r.liq ? fmtMoney(r.liq) : '-'}</td>
+    <td class="right nfu-liq" title="${r.role === 'invoice' ? 'Soma do apurado Jan–Abr/2026' : ''}">${r.liq ? fmtMoney(r.liq) : '-'}</td>
     <td class="right nfu-difLiq">${nfUniDifHtml(r.difLiq)}</td></tr>`).join('');
   if ($('nfUniFoot')) $('nfUniFoot').innerHTML = nfUniFootHtml(rows);
   paintNfUniDup();
@@ -12487,7 +12520,8 @@ function exportNfUniWorkbook() {
     'Mês': fmtMesLabel(r.mes), 'Canal': r.canal, 'NF da Unilog': r.nfs,
     'Total NF': r.total,
     'Apurado s/ ajustes': r.bruto, 'Dif. s/ ajustes': r.difBruto == null ? '' : r.difBruto,
-    'Apurado c/ ajustes': r.liq, 'Dif. c/ ajustes': r.difLiq == null ? '' : r.difLiq
+    'Apurado c/ ajustes': r.liq, 'Dif. c/ ajustes': r.difLiq == null ? '' : r.difLiq,
+    'Nota': r.note || ''
   }));
   cmp.push({
     'Mês': 'Total', 'Canal': '', 'NF da Unilog': '', 'Total NF': t.total,
@@ -12522,6 +12556,8 @@ function renderCtrlNfTab() {
   const content = $('nfUniContent');
   if (empty) empty.style.display = 'none';
   if (content) content.style.display = 'block';
+  const qbNote = $('nfUniQbNote');
+  if (qbNote) qbNote.style.display = fteIsQbrasil() ? 'block' : 'none';
   fteSyncYearSelect('yearCtrlNf', nfUniYears());
   renderNfUni(true);
 }
