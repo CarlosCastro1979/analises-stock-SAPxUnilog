@@ -12166,7 +12166,352 @@ function buildResumoMonthlyRows() {
   });
 }
 
+// ── NF da Unilog (fretes) — várias por mês e canal, por empresa, autosave na cloud ──
+const NF_UNI_SLOT = 'fretes_nf_unilog';
+const NF_UNI_SAVE_DELAY_MS = 1000;
+/** Diferença até R$ 1 entre a NF e o apurado conta como igual. */
+const NF_UNI_TOL = 1;
+/** co → { id: { id, mesKey, canal, nf, valor, updatedAt } } */
+const nfUniByCo = {};
+const nfUniLoaded = new Set();
+const nfUniLoading = new Set();
+const nfUniDirty = {};
+let nfUniTimer = null;
+let nfUniSaving = null;
+let nfUniSort = { col: 'mes', dir: 1 };
+const NF_UNI_COLUMNS = [
+  { key: 'mes', label: 'Mês' },
+  { key: 'canal', label: 'Canal' },
+  { key: 'nfs', label: 'NF da Unilog (número e valor)' },
+  { key: 'total', label: 'Total NF', right: true, title: 'Soma das NF deste mês e canal, já com imposto' },
+  { key: 'bruto', label: 'Apurado s/ ajustes', right: true, title: 'Frete das quinzenais com imposto, ainda com os CT-e depois abatidos. Transferências internas nunca pagas ficam de fora.' },
+  { key: 'difBruto', label: 'Dif. s/ ajustes', right: true, title: 'Total NF − apurado sem ajustes. Positivo: a Unilog faturou mais do que o relatório quinzenal.' },
+  { key: 'liq', label: 'Apurado c/ ajustes', right: true, title: 'O mesmo apurado depois dos ajustes validados (82 CT-e não aprovados pela Unilog). Igual ao Total Custo Unilog.' },
+  { key: 'difLiq', label: 'Dif. c/ ajustes', right: true, title: 'Total NF − apurado com ajustes. Positivo: a Unilog faturou mais do que o que fica a pagar.' }
+];
+
+function nfUniCanais() { return fteIsQbrasil() ? ['B2B'] : ['B2B', 'B2C']; }
+function nfUniMap(co = fteCompany()) { return nfUniByCo[co] || (nfUniByCo[co] = {}); }
+function nfUniIsBlank(e) { return !e || (!String(e.nf || '').trim() && !num(e.valor)); }
+
+/** «1.500» é mil e quinhentos; «1.500,20» e «1500.20» também são aceites. */
+function parseNfUniValor(v) {
+  const s = String(v ?? '').replace(/R\$|\s/gi, '');
+  return num(/^-?\d{1,3}(\.\d{3})+$/.test(s) ? s.replace(/\./g, '') : s);
+}
+function fmtNfUniValor(v) {
+  return num(v) ? num(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
+}
+
+/** Lança erro se o registo estiver ilegível — assim nunca se grava por cima de dados que não se leram. */
+function decodeNfUniRec(rec) {
+  if (!rec?.file_data) return {};
+  return JSON.parse(new TextDecoder().decode(base64ToArrayBuffer(rec.file_data)))?.entries || {};
+}
+
+/** Cloud + edições locais por gravar + linhas ainda em branco. */
+function mergeNfUniLocal(co, entries) {
+  const local = nfUniByCo[co] || {};
+  const out = { ...entries };
+  (nfUniDirty[co] || new Set()).forEach(id => {
+    if (local[id]) out[id] = local[id];
+    else delete out[id];
+  });
+  Object.keys(local).forEach(id => { if (nfUniIsBlank(local[id])) out[id] = local[id]; });
+  return out;
+}
+
+async function loadNfUni(co = fteCompany()) {
+  if (nfUniLoading.has(co)) return;
+  nfUniLoading.add(co);
+  try {
+    const remote = decodeNfUniRec(await fetchExcelRecForCompany(co, NF_UNI_SLOT, true));
+    nfUniByCo[co] = mergeNfUniLocal(co, remote);
+    nfUniLoaded.add(co);
+    if (co === fteCompany()) renderNfUni();
+  } catch (err) {
+    console.warn('[fretes] load NF Unilog', co, err);
+    if (co === fteCompany()) setNfUniStatus('Não consegui ler as NF guardadas. Volta a abrir esta aba.', false);
+  } finally {
+    nfUniLoading.delete(co);
+  }
+}
+
+function setNfUniStatus(msg, ok) {
+  const el = $('nfUniStatus');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = ok === false ? '#b3261e' : 'var(--muted)';
+}
+
+function touchNfUni(co, id) {
+  (nfUniDirty[co] || (nfUniDirty[co] = new Set())).add(id);
+  setNfUniStatus('A guardar…');
+  clearTimeout(nfUniTimer);
+  nfUniTimer = setTimeout(() => { flushNfUni(); }, NF_UNI_SAVE_DELAY_MS);
+}
+
+/** Read-merge-write: só mexe nas NF editadas aqui. */
+async function flushNfUni() {
+  clearTimeout(nfUniTimer);
+  nfUniTimer = null;
+  while (nfUniSaving) await nfUniSaving;
+  const cos = Object.keys(nfUniDirty).filter(co => nfUniDirty[co].size);
+  if (!cos.length) return true;
+  nfUniSaving = (async () => {
+    let ok = true;
+    for (const co of cos) {
+      const ids = [...nfUniDirty[co]];
+      nfUniDirty[co] = new Set();
+      try {
+        const entries = decodeNfUniRec(await fetchExcelRecForCompany(co, NF_UNI_SLOT, true));
+        const local = nfUniMap(co);
+        ids.forEach(id => {
+          if (nfUniIsBlank(local[id])) delete entries[id];
+          else entries[id] = { ...local[id] };
+        });
+        const json = JSON.stringify({ version: 1, company: co, updatedAt: new Date().toISOString(), entries });
+        await upsertExcelB64ForCompany(co, NF_UNI_SLOT, `nf_unilog_${Object.keys(entries).length}.json`,
+          arrayBufferToBase64(new TextEncoder().encode(json).buffer));
+        nfUniByCo[co] = mergeNfUniLocal(co, entries);
+      } catch (err) {
+        ok = false;
+        ids.forEach(id => nfUniDirty[co].add(id));
+        console.error('[fretes] guardar NF Unilog', co, err);
+      }
+    }
+    const pending = Object.keys(nfUniDirty).some(co => nfUniDirty[co].size);
+    setNfUniStatus(ok ? (pending ? 'A guardar…' : 'Guardado ✓') : 'Erro ao guardar. Nova tentativa em 5 s', ok);
+    if (!ok) nfUniTimer = setTimeout(() => { flushNfUni(); }, 5000);
+    return ok;
+  })();
+  try { return await nfUniSaving; } finally { nfUniSaving = null; }
+}
+
+/** Apurado B2B por mês: bruto = quinzenal como cobrado; líquido = já sem os CT-e de ajuste. */
+function nfUniApuradoMaps() {
+  const brutoB2b = {};
+  const liqB2b = {};
+  (quinzenalPack?.b2bRows || []).forEach(r => {
+    const k = r.mesKey || mesKeyFromQuinzenaKey(r.quinzenaKey);
+    if (!k || qzRowIsTransf(r)) return;
+    brutoB2b[k] = (brutoB2b[k] || 0) + num(r.pago);
+    liqB2b[k] = (liqB2b[k] || 0) + qzRowPagoCobranca(r);
+  });
+  const b2c = {};
+  getFretesMonthlyCustoRows().forEach(m => {
+    b2c[m.mesKey] = num(m.freteB2c);
+    if (!(liqB2b[m.mesKey] > 0) && num(m.freteB2b) > 0) {
+      liqB2b[m.mesKey] = num(m.freteB2b);
+      if (!(brutoB2b[m.mesKey] > 0)) brutoB2b[m.mesKey] = num(m.freteB2b);
+    }
+  });
+  return {
+    B2B: { bruto: brutoB2b, liq: liqB2b },
+    B2C: { bruto: b2c, liq: b2c }
+  };
+}
+
+/** Uma linha por mês e canal, no ano escolhido. */
+function buildNfUniRows() {
+  const year = fteYearFilter;
+  const maps = nfUniApuradoMaps();
+  const all = Object.values(nfUniMap());
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const meses = [...new Set([
+    ...enumerateMesKeysInclusive(FRETES_OPS_START_MES, today),
+    ...Object.keys(maps.B2B.bruto), ...Object.keys(maps.B2B.liq), ...Object.keys(maps.B2C.liq),
+    ...all.map(e => e.mesKey)
+  ])].filter(k => /^\d{4}-\d{2}$/.test(k) && fteInYear(k, year)).sort();
+  const rows = [];
+  meses.forEach(mes => nfUniCanais().forEach(canal => {
+    const list = all.filter(e => e.mesKey === mes && e.canal === canal);
+    const total = list.reduce((s, e) => s + num(e.valor), 0);
+    const bruto = maps[canal]?.bruto[mes] || 0;
+    const liq = maps[canal]?.liq[mes] || 0;
+    rows.push({
+      mes, canal, list, total, bruto, liq,
+      nfs: list.map(e => e.nf).filter(Boolean).join(', '),
+      difBruto: total ? total - bruto : null,
+      difLiq: total ? total - liq : null
+    });
+  }));
+  const { col, dir } = nfUniSort;
+  return rows.sort((a, b) => {
+    const va = a[col], vb = b[col];
+    if (va == null || vb == null) return va === vb ? 0 : (va == null ? 1 : -1);
+    const c = typeof va === 'number' ? va - vb : String(va).localeCompare(String(vb), 'pt');
+    return c * dir || a.mes.localeCompare(b.mes) || a.canal.localeCompare(b.canal);
+  });
+}
+
+function nfUniDifHtml(dif) {
+  if (dif == null) return '-';
+  if (Math.abs(dif) <= NF_UNI_TOL) return '<span style="color:var(--green)">✓ bate</span>';
+  return fmtQzDiff(dif, NF_UNI_TOL);
+}
+
+function nfUniTotals(rows) {
+  const comNf = rows.filter(r => r.difBruto != null);
+  return {
+    total: rows.reduce((s, r) => s + r.total, 0),
+    bruto: rows.reduce((s, r) => s + r.bruto, 0),
+    liq: rows.reduce((s, r) => s + r.liq, 0),
+    difBruto: comNf.length ? comNf.reduce((s, r) => s + r.difBruto, 0) : null,
+    difLiq: comNf.length ? comNf.reduce((s, r) => s + r.difLiq, 0) : null
+  };
+}
+
+function nfUniFootHtml(rows) {
+  const line = (label, rs) => {
+    const t = nfUniTotals(rs);
+    return `<tr class="month-total-row"><td colspan="3"><strong>${label}</strong></td>
+      <td class="right">${t.total ? fmtMoney(t.total) : '-'}</td>
+      <td class="right">${fmtMoney(t.bruto)}</td>
+      <td class="right" title="Só conta os meses que já têm NF">${nfUniDifHtml(t.difBruto)}</td>
+      <td class="right">${fmtMoney(t.liq)}</td>
+      <td class="right" title="Só conta os meses que já têm NF">${nfUniDifHtml(t.difLiq)}</td></tr>`;
+  };
+  const canais = nfUniCanais();
+  return (canais.length > 1 ? canais.map(c => line('Total ' + c, rows.filter(r => r.canal === c))).join('') : '')
+    + line('Total', rows);
+}
+
+/** Actualiza só os números, para não tirar o cursor de quem está a escrever. */
+function refreshNfUniTotals() {
+  const rows = buildNfUniRows();
+  const body = $('nfUniBody');
+  rows.forEach(r => {
+    const tr = body?.querySelector(`tr[data-row="${r.mes}|${r.canal}"]`);
+    if (!tr) return;
+    tr.querySelector('.nfu-total').textContent = r.total ? fmtMoney(r.total) : '-';
+    tr.querySelector('.nfu-difBruto').innerHTML = nfUniDifHtml(r.difBruto);
+    tr.querySelector('.nfu-difLiq').innerHTML = nfUniDifHtml(r.difLiq);
+  });
+  if ($('nfUniFoot')) $('nfUniFoot').innerHTML = nfUniFootHtml(rows);
+  paintNfUniDup();
+}
+
+/** O mesmo número de NF em duas linhas é quase sempre engano. */
+function paintNfUniDup() {
+  const count = {};
+  const key = e => String(e.nf || '').trim().replace(/^0+/, '');
+  const list = Object.values(nfUniMap());
+  list.forEach(e => { const k = key(e); if (k) count[k] = (count[k] || 0) + 1; });
+  const dup = Object.keys(count).filter(k => count[k] > 1);
+  const el = $('nfUniDup');
+  if (!el) return;
+  el.style.display = dup.length ? '' : 'none';
+  el.textContent = dup.length ? `Atenção: NF repetida em mais de uma linha: ${dup.join(', ')}` : '';
+}
+
+function bindNfUni(body) {
+  if (body.dataset.bound) return;
+  body.dataset.bound = '1';
+  body.addEventListener('input', ev => {
+    const inp = ev.target.closest('input[data-id]');
+    const co = fteCompany();
+    const e = inp && nfUniMap(co)[inp.dataset.id];
+    if (!e) return;
+    if (inp.dataset.f === 'valor') e.valor = parseNfUniValor(inp.value);
+    else e.nf = inp.value.trim();
+    e.updatedAt = new Date().toISOString();
+    touchNfUni(co, e.id);
+    refreshNfUniTotals();
+  });
+  body.addEventListener('change', ev => {
+    const inp = ev.target.closest('input[data-f="valor"]');
+    if (inp) inp.value = fmtNfUniValor(parseNfUniValor(inp.value));
+  });
+  body.addEventListener('click', ev => {
+    const btn = ev.target.closest('button[data-act]');
+    if (!btn) return;
+    const co = fteCompany();
+    const map = nfUniMap(co);
+    if (btn.dataset.act === 'add') {
+      const [mesKey, canal] = btn.closest('tr').dataset.row.split('|');
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      map[id] = { id, mesKey, canal, nf: '', valor: 0 };
+      renderNfUni(true);
+      body.querySelector(`input[data-id="${id}"][data-f="nf"]`)?.focus();
+      return;
+    }
+    const e = map[btn.dataset.id];
+    if (!e) return;
+    if (!nfUniIsBlank(e) && !confirm(`Apagar a NF ${e.nf || '(sem número)'} de ${fmtMesLabel(e.mesKey)} ${e.canal}?`)) return;
+    delete map[e.id];
+    touchNfUni(co, e.id);
+    renderNfUni(true);
+  });
+}
+
+function renderNfUni(force) {
+  const body = $('nfUniBody');
+  if (!body) return;
+  const co = fteCompany();
+  bindNfUni(body);
+  if (!nfUniLoaded.has(co)) {
+    body.dataset.co = '';
+    body.innerHTML = '<tr><td colspan="8" class="empty">A ler as NF guardadas…</td></tr>';
+    if ($('nfUniFoot')) $('nfUniFoot').innerHTML = '';
+    loadNfUni(co);
+    return;
+  }
+  const viewKey = `${co}|${fteYearFilter}`;
+  if (!force && body.dataset.co === viewKey && body.contains(document.activeElement)
+    && document.activeElement.tagName === 'INPUT') { refreshNfUniTotals(); return; }
+  body.dataset.co = viewKey;
+  renderSortableHead('nfUniHead', NF_UNI_COLUMNS, nfUniSort, () => renderNfUni(true));
+  const rows = buildNfUniRows();
+  body.innerHTML = rows.map(r => `<tr data-row="${r.mes}|${r.canal}">
+    <td><strong>${fmtMesLabel(r.mes)}</strong></td><td>${r.canal}</td>
+    <td>${r.list.map(e => `<div style="display:flex;gap:6px;margin-bottom:4px;">
+      <input class="cad-inp" style="width:120px" data-id="${fteEscAttr(e.id)}" data-f="nf" value="${fteEscAttr(e.nf)}" placeholder="Nº da NF" aria-label="Número da NF">
+      <input class="cad-inp" style="width:130px;text-align:right" inputmode="decimal" data-id="${fteEscAttr(e.id)}" data-f="valor" value="${fmtNfUniValor(e.valor)}" placeholder="Valor R$" aria-label="Valor da NF">
+      <button type="button" class="btn bg bs" data-act="del" data-id="${fteEscAttr(e.id)}" title="Apagar esta NF" aria-label="Apagar esta NF">✕</button></div>`).join('')}
+      <button type="button" class="btn bg bs" data-act="add">+ NF</button></td>
+    <td class="right nfu-total">${r.total ? fmtMoney(r.total) : '-'}</td>
+    <td class="right">${r.bruto ? fmtMoney(r.bruto) : '-'}</td>
+    <td class="right nfu-difBruto">${nfUniDifHtml(r.difBruto)}</td>
+    <td class="right">${r.liq ? fmtMoney(r.liq) : '-'}</td>
+    <td class="right nfu-difLiq">${nfUniDifHtml(r.difLiq)}</td></tr>`).join('');
+  if ($('nfUniFoot')) $('nfUniFoot').innerHTML = nfUniFootHtml(rows);
+  paintNfUniDup();
+}
+
+function exportNfUniWorkbook() {
+  if (!nfUniLoaded.has(fteCompany())) { fteToast('As NF ainda estão a carregar.'); return; }
+  const rows = buildNfUniRows();
+  if (!rows.length) { fteToast('Sem meses para exportar.'); return; }
+  const nfs = rows.flatMap(r => r.list.filter(e => !nfUniIsBlank(e)).map(e => ({
+    'Mês': fmtMesLabel(r.mes), 'Canal': r.canal, 'Nº NF': e.nf || '', 'Valor': num(e.valor)
+  })));
+  const t = nfUniTotals(rows);
+  const cmp = rows.map(r => ({
+    'Mês': fmtMesLabel(r.mes), 'Canal': r.canal, 'NF da Unilog': r.nfs,
+    'Total NF': r.total,
+    'Apurado s/ ajustes': r.bruto, 'Dif. s/ ajustes': r.difBruto == null ? '' : r.difBruto,
+    'Apurado c/ ajustes': r.liq, 'Dif. c/ ajustes': r.difLiq == null ? '' : r.difLiq
+  }));
+  cmp.push({
+    'Mês': 'Total', 'Canal': '', 'NF da Unilog': '', 'Total NF': t.total,
+    'Apurado s/ ajustes': t.bruto, 'Dif. s/ ajustes': t.difBruto == null ? '' : t.difBruto,
+    'Apurado c/ ajustes': t.liq, 'Dif. c/ ajustes': t.difLiq == null ? '' : t.difLiq
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cmp), 'NF x apurado');
+  if (nfs.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(nfs), 'NF');
+  downloadWorkbook(wb, `NF_Unilog_fretes_${fteCompany()}_${fteYearFilter || 'todos'}.xlsx`);
+  fteToast(`Exportado: ${rows.length} linhas${fteYearFilter ? ` (${fteYearFilter})` : ''}`);
+}
+
 function renderResumoTotal() {
+  renderResumoTotalMain();
+  if ($('resumoContent')?.style.display !== 'none') renderNfUni();
+}
+
+function renderResumoTotalMain() {
   const r = computeResumoTotal();
   const hasData = r.hasCte || r.hasB2c || r.hasB2bQz;
   const empty = $('resumoEmpty');
@@ -12714,8 +13059,10 @@ function initFretes() {
     if (document.visibilityState === 'hidden') {
       flushNfResp();
       flushNfOk();
+      flushNfUni();
     }
   });
+  $('exportNfUniBtn')?.addEventListener('click', () => exportNfUniWorkbook());
   bindCteNfSearchInputs();
 
   ['filterStatus', 'filterTransp', 'filterMes', 'filterValorDiff', 'filterSapMissing', 'filterQzDup', 'filterQzFora', 'filterOvercharge', 'filterDevExplain', 'filterOneAbove', 'filterMultiAbove'].forEach(id => {

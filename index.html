@@ -633,7 +633,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.185 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.187 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2268,7 +2268,9 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.185 — Validação dos adicionais:</strong> em cada adicional de armazenagem (lançamento e aba Adicionais) marcas <strong>Validado</strong>, <strong>Não</strong> ou <strong>Parcial</strong> com o valor aceite. Grava sozinho; o Excel leva o estado e o valor.
+        <strong>Atualização v1.8.187 — NF vs apurado em duas colunas:</strong> no Resumo total, a NF da Unilog compara-se com o apurado sem ajustes (quinzenal como cobrado) e com o apurado já com os ajustes validados (82 CT-e fora).
+        <br><strong>Atualização v1.8.186 — NF da Unilog nos fretes:</strong> em Fretes, Resumo total, pões o número e o valor de cada NF por mês e canal (B2B e B2C na DFB, só B2B na QB). Várias NF por mês. Compara logo com o apurado e grava sozinho.
+        <br><strong>Atualização v1.8.185 — Validação dos adicionais:</strong> em cada adicional de armazenagem (lançamento e aba Adicionais) marcas <strong>Validado</strong>, <strong>Não</strong> ou <strong>Parcial</strong> com o valor aceite. Grava sozinho; o Excel leva o estado e o valor.
         <br><strong>Atualização v1.8.184 — Excel das análises:</strong> Avaliação Armazém, Total Custo Unilog e Total Brasil exportam todos os quadros (visão mensal, adicionais por ano, NF, resumo, catálogo) em Excel formatado — valores numéricos, % e totais para trabalhar.
         <br><strong>Atualização v1.8.183 — Acerto de lote (311):</strong> o lote de validade mais curta fica SAP = WMS; a diferença que sobrar concentra-se num só lote (o de validade mais longa). Lote já igual não mexe.
         <br><strong>Atualização v1.8.182 — Acerto de lote no mesmo depósito (311):</strong> no mesmo depósito, aponta o mesmo artigo com lotes desalinhados SAP vs WMS. Enche primeiro a validade mais curta e diz a quantidade a movimentar de um lote para o outro.
@@ -2731,6 +2733,16 @@ select.cad-inp{cursor:pointer;}
             <th class="right" title="Frete B2C ÷ Vendas B2C">% frete B2C</th>
             <th class="right" title="Frete total ÷ Faturação total">% frete total</th>
           </tr></thead><tbody id="fte-resumoMonthBody"></tbody></table>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;margin-top:20px;">
+          <div class="section-title" style="margin:0;">NF da Unilog × apurado</div>
+          <span id="fte-nfUniStatus" role="status" style="font-size:11px;color:var(--muted);"></span>
+          <button class="btn bg bs" type="button" id="fte-exportNfUniBtn" style="margin-left:auto;">⬇ Excel</button>
+        </div>
+        <p style="font-size:12px;color:var(--muted);margin:6px 0 10px;">Põe o número e o valor de cada NF de frete (já com imposto). Podes ter várias no mesmo mês. Grava sozinho. A primeira diferença é NF − apurado das quinzenais ainda com os CT-e depois abatidos. A segunda é NF − apurado depois dos ajustes validados (82 CT-e Unilog). Positivo: a Unilog faturou mais. Nos totais, a diferença só conta os meses que já têm NF.</p>
+        <div id="fte-nfUniDup" class="data-warn" style="display:none;margin-bottom:10px;"></div>
+        <div class="tbl-wrap">
+          <table><thead><tr id="fte-nfUniHead"></tr></thead><tbody id="fte-nfUniBody"></tbody><tfoot id="fte-nfUniFoot"></tfoot></table>
         </div>
       </div>
     </div>
@@ -11347,7 +11359,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.2.22');
     });
   }
-  load('fretes.js', 'v=1.8.185', function () {
+  load('fretes.js', 'v=1.8.187', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.49', function () {
       load('total-brasil.js', 'v=1.0.4');
