@@ -635,7 +635,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.191 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.192 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2271,7 +2271,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.191 — Impostos no quinzenal sem Resumo:</strong> se o Resumo das faturas não for lido (layout novo, coluna ISS), o frete deixa de ficar sem imposto — aplica-se os 11,25%. Corrige o novembro da Q-BRASIL (R$ 5.812,71 → R$ 6.549,54).
+        <strong>Atualização v1.8.192 — Autosave Fretes e Armazém:</strong> o que escreves (NF Unilog, validação, lançamento, vendas, taxa, adicionais) grava ao mudar de empresa, ao mudar de aba do browser e ao fechar a página — não só 1 s depois da última tecla.
+        <br><strong>Atualização v1.8.191 — Impostos no quinzenal sem Resumo:</strong> se o Resumo das faturas não for lido (layout novo, coluna ISS), o frete deixa de ficar sem imposto — aplica-se os 11,25%. Corrige o novembro da Q-BRASIL (R$ 5.812,71 → R$ 6.549,54).
         <br><strong>Atualização v1.8.190 — Q-BRASIL Jan–Abr numa NF:</strong> no Controlo de NF da Q-BRASIL, Abril compara a NF com a soma do apurado de Janeiro a Abril (a Unilog faturou os quatro meses de uma vez). Janeiro a Março não entram na diferença.
         <br><strong>Atualização v1.8.189 — Controlo de NF nos fretes:</strong> em Fretes, o número e o valor das NF da Unilog passam para um menu próprio, ao lado do Resumo total — o mesmo nome da armazenagem. Várias NF por mês e canal. Grava sozinho.
         <br><strong>Atualização v1.8.188 — Controlo de NF na armazenagem:</strong> em Avaliação Armazém, ao lado do Catálogo, pões o número e o valor da NF do mês (uma por mês). Compara com o apurado sem ajustes e com o apurado já com os adicionais validados. Grava sozinho.
@@ -3563,7 +3564,12 @@ function syncCobrancasTabs(page){
     if(it.dataset.cob==='totalBrasil')it.classList.toggle('cob-hidden',company!=='DFB');
   });
 }
+function flushCobrancasAutosave(){
+  try{if(typeof flushAllFretesEdits==='function')flushAllFretesEdits();}catch(_){}
+  try{if(typeof armFlushPendingAutosave==='function')armFlushPendingAutosave();}catch(_){}
+}
 function activateCobrancasPage(page){
+  flushCobrancasAutosave();
   if(!COB_PAGES[page])page='fretes';
   if(page==='totalBrasil'&&company!=='DFB')page='custoUnilog';
   setCobrancasLastTab(page);
@@ -3953,6 +3959,7 @@ async function init(){
         activateCobrancasPage(getCobrancasLastTab());
         return;
       }
+      flushCobrancasAutosave();
       document.querySelectorAll('.nt[data-page]').forEach(x=>x.classList.remove('active'));
       document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));
       t.classList.add('active');
@@ -11390,9 +11397,9 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.2.22');
     });
   }
-  load('fretes.js', 'v=1.8.191', function () {
+  load('fretes.js', 'v=1.8.192', function () {
     loadInventarioAcerto();
-    load('armazem.js', 'v=1.0.50', function () {
+    load('armazem.js', 'v=1.0.51', function () {
       load('total-brasil.js', 'v=1.0.4');
       load('insumos.js', 'v=1.0.2', bootApp, bootApp);
     }, function () {

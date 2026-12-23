@@ -1,5 +1,5 @@
-// armazem.js v1.0.50 — Controlo de NF (uma NF por mês vs apurado)
-const ARMAZEM_JS_VERSION = '1.0.50';
+// armazem.js v1.0.51 — autosave ao sair / mudar de empresa (lançamento, NF, vendas)
+const ARMAZEM_JS_VERSION = '1.0.51';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -931,11 +931,12 @@ function armScheduleLancamentoAutosave() {
   }, 1200);
 }
 
-/** Company switch: write the pending autosave to the company it was typed for (DOM still shows its rows). */
+/** Company switch / hide: write pending edits to the company the pack still belongs to (selector may already have changed). */
 function armFlushPendingAutosave() {
   armFlushAdicValidAutosave();
   armFlushCtrlNf();
-  if (!armLancamentoAutosaveTimer) return;
+  armFlushContractAutosave();
+  armFlushVendasInputs();
   clearTimeout(armLancamentoAutosaveTimer);
   armLancamentoAutosaveTimer = null;
   const co = armLancamentoDraft?.company;
@@ -948,7 +949,7 @@ function armFlushPendingAutosave() {
   const month = armBuildMonthFromDraft(draft, armNfUploadRows, pack);
   if (!month) return;
   armPutMonthInPack(pack, month);
-  console.log('[armazem] flush autosave on company switch', co, month.mesKey);
+  console.log('[armazem] flush autosave', co, month.mesKey);
   persistArmPack(pack, { company: co, skipIfUnchanged: true })
     .then(ok => { if (ok && typeof showSaveIndicator === 'function') showSaveIndicator(); })
     .catch(e => console.warn('[armazem] flush autosave', co, e));
@@ -1534,14 +1535,81 @@ function armApplyManualVendasBrutas(month, val) {
   else month.servicos.push(row);
 }
 
-async function armSetVendasLiq(mesKey, rawVal) {
+const armVendasAutosaveTimers = {};
+
+function armVendasTimerKey(kind, mesKey) {
+  return kind + ':' + mesKey;
+}
+function armCancelVendasTimer(kind, mesKey) {
+  const key = armVendasTimerKey(kind, mesKey);
+  if (!armVendasAutosaveTimers[key]) return;
+  clearTimeout(armVendasAutosaveTimers[key]);
+  delete armVendasAutosaveTimers[key];
+}
+function armScheduleVendasAutosave(kind, mesKey, rawVal) {
+  const key = armVendasTimerKey(kind, mesKey);
+  clearTimeout(armVendasAutosaveTimers[key]);
+  armVendasAutosaveTimers[key] = setTimeout(() => {
+    delete armVendasAutosaveTimers[key];
+    if (kind === 'brutas') armSetVendasBrutas(mesKey, rawVal, { silent: true });
+    else armSetVendasLiq(mesKey, rawVal, { silent: true });
+  }, 1000);
+}
+function armVendasInputFocused(kind, mesKey) {
+  const el = document.activeElement;
+  return !!(el && el.classList?.contains(`arm-vendas-${kind}-input`) && el.dataset.mes === mesKey);
+}
+/** Commit vendas still sitting in the DOM — pack company, not the selector (may already have switched). */
+function armFlushVendasInputs() {
+  Object.keys(armVendasAutosaveTimers).forEach(k => {
+    clearTimeout(armVendasAutosaveTimers[k]);
+    delete armVendasAutosaveTimers[k];
+  });
+  const co = armPackLoadedCo || armPackCompany;
+  if (!armPack || !co || armPackLoadedCo !== co) return;
+  let changed = false;
+  document.querySelectorAll('#page-armazem .arm-vendas-liq-input').forEach(inp => {
+    const mesKey = inp.dataset.mes;
+    if (!mesKey) return;
+    const month = (armPack.months || []).find(m => m.mesKey === mesKey);
+    if (!month) return;
+    const val = armNum(inp.value);
+    const prev = armGetVendasLiq(month) || 0;
+    if (val === prev) return;
+    if (val > 0) month.vendasLiq = val;
+    else delete month.vendasLiq;
+    month.vendasLiqUpdatedAt = new Date().toISOString();
+    changed = true;
+  });
+  document.querySelectorAll('#page-armazem .arm-vendas-brutas-input').forEach(inp => {
+    const mesKey = inp.dataset.mes;
+    if (!mesKey) return;
+    const month = (armPack.months || []).find(m => m.mesKey === mesKey);
+    if (!month || !armQbBrutasEditable(month)) return;
+    const val = armNum(inp.value);
+    const prev = armGetVendasBrutas(month) || 0;
+    if (Math.abs(val - prev) < 0.005) return;
+    armApplyManualVendasBrutas(month, val);
+    armRecalcMonthTotals(month);
+    month.manualUpdatedAt = new Date().toISOString();
+    changed = true;
+  });
+  if (!changed) return;
+  armPack.updatedAt = new Date().toISOString();
+  persistArmPack(armPack, { company: co, skipIfUnchanged: true })
+    .then(ok => { if (ok && typeof showSaveIndicator === 'function') showSaveIndicator(); })
+    .catch(e => console.warn('[armazem] flush vendas', co, e));
+}
+
+async function armSetVendasLiq(mesKey, rawVal, opts = {}) {
+  armCancelVendasTimer('liq', mesKey);
   const val = armNum(rawVal);
-  const co = armCompany();
+  const co = armPackLoadedCo || armCompany();
   if (armPackCompany !== co || armPackLoadedCo !== co) return;
   const pack = armEnsurePack();
   let month = (pack.months || []).find(m => m.mesKey === mesKey);
   if (!month) {
-    if (!armIsQbrasil() || !(val > 0)) return;
+    if (armCompany() !== co || !armIsQbrasil() || !(val > 0)) return;
     month = armQbEnsureMonth(pack, mesKey);
   }
   const prev = armGetVendasLiq(month) || 0;
@@ -1551,19 +1619,22 @@ async function armSetVendasLiq(mesKey, rawVal) {
   month.vendasLiqUpdatedAt = new Date().toISOString();
   pack.updatedAt = new Date().toISOString();
   const saved = await persistArmPack(pack, { company: co });
-  if (saved) armToast('Vendas Liq guardadas.');
+  if (saved && !opts.silent) armToast('Vendas Liq guardadas.');
+  else if (saved && opts.silent && typeof showSaveIndicator === 'function') showSaveIndicator();
+  if (armVendasInputFocused('liq', mesKey)) return;
   if (armActiveTab === 'mensal') renderArmMensal();
   if (armActiveTab === 'adicionais') renderArmAdicionais();
 }
 
-async function armSetVendasBrutas(mesKey, rawVal) {
+async function armSetVendasBrutas(mesKey, rawVal, opts = {}) {
+  armCancelVendasTimer('brutas', mesKey);
   const val = armNum(rawVal);
-  const co = armCompany();
-  if (!armIsQbrasil() || armPackCompany !== co || armPackLoadedCo !== co) return;
+  const co = armPackLoadedCo || armCompany();
+  if (co !== 'QB' || armPackCompany !== co || armPackLoadedCo !== co) return;
   const pack = armEnsurePack();
   let month = (pack.months || []).find(m => m.mesKey === mesKey);
   if (!month) {
-    if (!(val > 0)) return;
+    if (armCompany() !== co || !(val > 0)) return;
     month = armQbEnsureMonth(pack, mesKey);
   }
   if (!armQbBrutasEditable(month)) return;
@@ -1574,7 +1645,9 @@ async function armSetVendasBrutas(mesKey, rawVal) {
   month.manualUpdatedAt = new Date().toISOString();
   pack.updatedAt = new Date().toISOString();
   const saved = await persistArmPack(pack, { company: co });
-  if (saved) armToast('Vendas brutas guardadas. A taxa de saída da NF foi recalculada.');
+  if (saved && !opts.silent) armToast('Vendas brutas guardadas. A taxa de saída da NF foi recalculada.');
+  else if (saved && opts.silent && typeof showSaveIndicator === 'function') showSaveIndicator();
+  if (armVendasInputFocused('brutas', mesKey)) return;
   if (armActiveTab === 'mensal') renderArmMensal();
 }
 
@@ -2668,6 +2741,64 @@ function renderArmDfbGate() {
 }
 
 let armContractAutosaveTimer = null;
+let armContractAutosavePending = null;
+
+function armApplyContractRateToPack(pack, pct) {
+  const rate = Math.round(pct * 10000) / 1000000;
+  if (armPackNfRate(pack) === rate && pack.contract?.nfRate) return false;
+  (pack.months || []).forEach(m => {
+    const nf = armFindNfServico(m);
+    if (nf && armNum(nf.qtde) > 0) {
+      nf.valorUnit = rate;
+      nf.valor = armNum(nf.qtde) * rate;
+    }
+  });
+  pack.contract = { ...(pack.contract || {}), nfRate: rate, updatedAt: new Date().toISOString() };
+  armNormalizePackMonths(pack);
+  if (armLancamentoDraft) {
+    armLancamentoDraft.servicos = (armLancamentoDraft.servicos || []).map(s =>
+      s.isNf ? armBuildServicoFromEntry(s.rawName || s.normName, s.qtde, rate) : s);
+  }
+  return true;
+}
+
+async function armPersistContractRate(pct, targetCo, opts = {}) {
+  const co = targetCo || armPackLoadedCo || armCompany();
+  if (!(pct > 0 && pct < 100)) return false;
+  if (armCompany() !== co) return false;
+  if (!(await armEnsurePackLoaded(co))) {
+    armToast(`Não foi possível ler os dados Armazém ${co} — taxa não guardada.`, 'error');
+    return false;
+  }
+  if (armPackLoadedCo !== co || !armPack) return false;
+  const pack = armEnsurePack();
+  armPackCompany = co;
+  if (!armApplyContractRateToPack(pack, pct)) return false;
+  const saved = await persistArmPack(pack, { company: co });
+  if (opts.render !== false) {
+    renderArmDfbGate();
+    renderArmActiveTab();
+  }
+  if (saved && typeof showSaveIndicator === 'function') showSaveIndicator();
+  return saved;
+}
+
+function armFlushContractAutosave() {
+  if (!armContractAutosaveTimer && !armContractAutosavePending) return;
+  const pending = armContractAutosavePending;
+  clearTimeout(armContractAutosaveTimer);
+  armContractAutosaveTimer = null;
+  armContractAutosavePending = null;
+  const inp = $arm('nfRate');
+  const typed = armNum(inp?.value);
+  const pct = (typed > 0 && typed < 100) ? typed : pending?.pct;
+  const co = pending?.co || armPackLoadedCo || armPackCompany;
+  if (!co || !(pct > 0 && pct < 100) || !armPack || armPackLoadedCo !== co) return;
+  if (!armApplyContractRateToPack(armPack, pct)) return;
+  persistArmPack(armPack, { company: co, skipIfUnchanged: true })
+    .then(ok => { if (ok && typeof showSaveIndicator === 'function') showSaveIndicator(); })
+    .catch(e => console.warn('[armazem] flush contract rate', co, e));
+}
 
 /** Contract NF rate typed in Lançamento — debounced autosave into this company's pack. */
 function armOnNfRateInput() {
@@ -2675,38 +2806,19 @@ function armOnNfRateInput() {
   if (!inp) return;
   const pct = armNum(inp.value);
   clearTimeout(armContractAutosaveTimer);
-  if (!(pct > 0 && pct < 100)) return;
-  const co = armCompany();
+  armContractAutosaveTimer = null;
+  if (!(pct > 0 && pct < 100)) {
+    armContractAutosavePending = null;
+    return;
+  }
+  const co = armPackLoadedCo || armCompany();
+  armContractAutosavePending = { co, pct };
   armContractAutosaveTimer = setTimeout(async () => {
+    const pending = armContractAutosavePending;
     armContractAutosaveTimer = null;
-    if (armCompany() !== co) return;
-    if (!(await armEnsurePackLoaded(co))) {
-      armToast(`Não foi possível ler os dados Armazém ${co} — taxa não guardada.`, 'error');
-      return;
-    }
-    if (armCompany() !== co) return;
-    const pack = armEnsurePack();
-    armPackCompany = co;
-    const rate = Math.round(pct * 10000) / 1000000;
-    if (armPackNfRate(pack) === rate && pack.contract?.nfRate) return;
-    // Base (qtde) stays; fee follows the new rate before normalize so armNfBaseFromServico sees consistent rows.
-    (pack.months || []).forEach(m => {
-      const nf = armFindNfServico(m);
-      if (nf && armNum(nf.qtde) > 0) {
-        nf.valorUnit = rate;
-        nf.valor = armNum(nf.qtde) * rate;
-      }
-    });
-    pack.contract = { ...(pack.contract || {}), nfRate: rate, updatedAt: new Date().toISOString() };
-    armNormalizePackMonths(pack);
-    if (armLancamentoDraft) {
-      armLancamentoDraft.servicos = (armLancamentoDraft.servicos || []).map(s =>
-        s.isNf ? armBuildServicoFromEntry(s.rawName || s.normName, s.qtde, rate) : s);
-    }
-    const saved = await persistArmPack(pack, { company: co });
-    renderArmDfbGate();
-    renderArmActiveTab();
-    if (saved && typeof showSaveIndicator === 'function') showSaveIndicator();
+    armContractAutosavePending = null;
+    if (!pending) return;
+    await armPersistContractRate(pending.pct, pending.co);
   }, 1000);
 }
 
@@ -2859,12 +2971,12 @@ function armMensalMonthRowHtml(m) {
   const vlDisplay = vendasLiq ? fmtArmNum(vendasLiq, 2) : '';
   const vbDisplay = vendasBrutas ? fmtArmNum(vendasBrutas, 2) : '';
   const brutasCell = armQbBrutasEditable(m)
-    ? `<td class="right"><input type="text" class="fi arm-vendas-brutas-input" data-mes="${armEsc(m.mesKey)}" value="${armEsc(vbDisplay)}" placeholder="R$ …" title="Faturação bruta — base da taxa de saída da NF, quando não há Excel" onblur="typeof armSetVendasBrutas==='function'&&armSetVendasBrutas('${armEsc(m.mesKey)}',this.value)" style="width:110px;text-align:right;font-size:11px;padding:4px 6px;"></td>`
+    ? `<td class="right"><input type="text" class="fi arm-vendas-brutas-input" data-mes="${armEsc(m.mesKey)}" value="${armEsc(vbDisplay)}" placeholder="R$ …" title="Faturação bruta — base da taxa de saída da NF, quando não há Excel" oninput="typeof armScheduleVendasAutosave==='function'&&armScheduleVendasAutosave('brutas','${armEsc(m.mesKey)}',this.value)" onblur="typeof armSetVendasBrutas==='function'&&armSetVendasBrutas('${armEsc(m.mesKey)}',this.value)" style="width:110px;text-align:right;font-size:11px;padding:4px 6px;"></td>`
     : `<td class="right" title="Base NF / faturação bruta Unilog (armazenagem ${armNfRatePctLabel()})">${vendasBrutas > 0 ? armFmtMoney(vendasBrutas) : '—'}</td>`;
   return `<tr class="arm-mensal-month-row">
     <td>${armEsc(armMesLabel(m))}${partial}</td>
     ${brutasCell}
-    <td class="right"><input type="text" class="fi arm-vendas-liq-input" data-mes="${armEsc(m.mesKey)}" value="${armEsc(vlDisplay)}" placeholder="R$ …" onblur="typeof armSetVendasLiq==='function'&&armSetVendasLiq('${armEsc(m.mesKey)}',this.value)" style="width:110px;text-align:right;font-size:11px;padding:4px 6px;"></td>
+    <td class="right"><input type="text" class="fi arm-vendas-liq-input" data-mes="${armEsc(m.mesKey)}" value="${armEsc(vlDisplay)}" placeholder="R$ …" oninput="typeof armScheduleVendasAutosave==='function'&&armScheduleVendasAutosave('liq','${armEsc(m.mesKey)}',this.value)" onblur="typeof armSetVendasLiq==='function'&&armSetVendasLiq('${armEsc(m.mesKey)}',this.value)" style="width:110px;text-align:right;font-size:11px;padding:4px 6px;"></td>
     <td class="right" title="Taxa ${armNfRatePctLabel()} sobre NF expedida">${armFee > 0 ? armFmtMoney(armFee) : '—'}</td>
     <td class="right" title="Armazenagem ÷ Vendas Liq">${pctArm}</td>
     <td class="right">${addVal > 0 ? armFmtMoney(addVal) : '—'}</td>
@@ -3226,8 +3338,8 @@ function armScheduleAdicValidAutosave() {
   clearTimeout(armAdicValidAutosaveTimer);
   armAdicValidAutosaveTimer = setTimeout(() => {
     armAdicValidAutosaveTimer = null;
-    const co = armCompany();
-    if (!armPack || armPackLoadedCo !== co || armPackCompany !== co) return;
+    const co = armPackLoadedCo || armPackCompany;
+    if (!armPack || !co || armPackLoadedCo !== co) return;
     persistArmPack(armPack, { company: co, skipIfUnchanged: true })
       .then(ok => { if (ok && typeof showSaveIndicator === 'function') showSaveIndicator(); })
       .catch(e => console.warn('[armazem] adicValid autosave', e));
@@ -3238,8 +3350,8 @@ function armFlushAdicValidAutosave() {
   if (!armAdicValidAutosaveTimer) return;
   clearTimeout(armAdicValidAutosaveTimer);
   armAdicValidAutosaveTimer = null;
-  const co = armCompany();
-  if (!armPack || armPackLoadedCo !== co || armPackCompany !== co) return;
+  const co = armPackLoadedCo || armPackCompany;
+  if (!armPack || !co || armPackLoadedCo !== co) return;
   persistArmPack(armPack, { company: co, skipIfUnchanged: true })
     .catch(e => console.warn('[armazem] adicValid flush', e));
 }
@@ -4187,6 +4299,9 @@ async function loadArmCtrlNf(co = armCompany()) {
   if (typeof db === 'undefined' || armCtrlNfLoading.has(co)) return;
   armCtrlNfLoading.add(co);
   try {
+    while (armCtrlNfSaving) await armCtrlNfSaving;
+    if (armCtrlNfDirty[co]?.size) await armFlushCtrlNf();
+    while (armCtrlNfSaving) await armCtrlNfSaving;
     const remote = armDecodeCtrlNfRec(await armFetchCtrlNfRec(co));
     armCtrlNfByCo[co] = armMergeCtrlNfLocal(co, remote);
     armCtrlNfLoaded.add(co);
@@ -4241,13 +4356,19 @@ async function armFlushCtrlNf() {
         console.error('[armazem] guardar Controlo NF', co, err);
       }
     }
-    const pending = Object.keys(armCtrlNfDirty).some(co => armCtrlNfDirty[co].size);
+    const pending = Object.keys(armCtrlNfDirty).some(c => armCtrlNfDirty[c]?.size);
     armSetCtrlNfStatus(ok ? (pending ? 'A guardar…' : 'Guardado ✓') : 'Erro ao guardar. Nova tentativa em 5 s', ok);
     if (ok && !pending && typeof showSaveIndicator === 'function') showSaveIndicator();
     if (!ok) armCtrlNfTimer = setTimeout(() => { armFlushCtrlNf(); }, 5000);
     return ok;
   })();
-  try { return await armCtrlNfSaving; } finally { armCtrlNfSaving = null; }
+  try { return await armCtrlNfSaving; }
+  finally {
+    armCtrlNfSaving = null;
+    if (!armCtrlNfTimer && Object.keys(armCtrlNfDirty).some(c => armCtrlNfDirty[c]?.size)) {
+      armCtrlNfTimer = setTimeout(() => { armFlushCtrlNf(); }, 0);
+    }
+  }
 }
 
 function armCtrlNfMonthMap() {
@@ -4586,8 +4707,13 @@ function armClearCompanyState() {
   armFlushPendingAutosave();
   clearTimeout(armContractAutosaveTimer);
   armContractAutosaveTimer = null;
+  armContractAutosavePending = null;
   clearTimeout(armAdicValidAutosaveTimer);
   armAdicValidAutosaveTimer = null;
+  Object.keys(armVendasAutosaveTimers).forEach(k => {
+    clearTimeout(armVendasAutosaveTimers[k]);
+    delete armVendasAutosaveTimers[k];
+  });
   armPack = null;
   armPackCompany = null;
   armPackLoadedCo = null;
@@ -4654,9 +4780,9 @@ function initArmazem() {
     t.addEventListener('click', () => switchArmTab(t.dataset.tab));
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') armFlushCtrlNf();
+    if (document.visibilityState === 'hidden') armFlushPendingAutosave();
   });
-  window.addEventListener('pagehide', () => { armFlushCtrlNf(); });
+  window.addEventListener('pagehide', () => { armFlushPendingAutosave(); });
 
   $arm('lancLoadBtn')?.addEventListener('click', () => armLoadLancamentoDraft());
   $arm('lancAddRowBtn')?.addEventListener('click', () => armLancamentoAddRow());
@@ -4794,6 +4920,9 @@ window.armOnNfRateInput = armOnNfRateInput;
 window.initArmazem = initArmazem;
 window.refreshArmazemSapValidation = refreshArmazemSapValidation;
 window.armSetVendasLiq = armSetVendasLiq;
+window.armSetVendasBrutas = armSetVendasBrutas;
+window.armScheduleVendasAutosave = armScheduleVendasAutosave;
+window.armFlushPendingAutosave = armFlushPendingAutosave;
 window.armEnsureSapLoaded = armEnsureSapLoaded;
 window.armOnFileSelected = armOnFileSelected;
 window.processArmFiles = processArmFiles;

@@ -8123,11 +8123,18 @@ async function flushNfResp() {
         console.error('[fretes] guardar responsabilidade', co, err);
       }
     }
-    setNfRespStatus(ok ? 'Guardado ✓' : 'Erro ao guardar — nova tentativa em 5 s', ok);
+    const pending = Object.keys(nfRespDirty).some(c => nfRespDirty[c]?.size);
+    setNfRespStatus(ok ? (pending ? 'A guardar…' : 'Guardado ✓') : 'Erro ao guardar — nova tentativa em 5 s', ok);
     if (!ok) nfRespTimer = setTimeout(() => { flushNfResp(); }, 5000);
     return ok;
   })();
-  try { return await nfRespSaving; } finally { nfRespSaving = null; }
+  try { return await nfRespSaving; }
+  finally {
+    nfRespSaving = null;
+    if (!nfRespTimer && Object.keys(nfRespDirty).some(c => nfRespDirty[c]?.size)) {
+      nfRespTimer = setTimeout(() => { flushNfResp(); }, 0);
+    }
+  }
 }
 
 function devExplainNFs(list = currentNFs) {
@@ -8439,11 +8446,18 @@ async function flushNfOk() {
         console.error('[fretes] guardar validação custo', co, err);
       }
     }
-    setNfOkStatus(ok ? 'Guardado ✓' : 'Erro ao guardar — nova tentativa em 5 s', ok);
+    const pending = Object.keys(nfOkDirty).some(c => nfOkDirty[c]?.size);
+    setNfOkStatus(ok ? (pending ? 'A guardar…' : 'Guardado ✓') : 'Erro ao guardar — nova tentativa em 5 s', ok);
     if (!ok) nfOkTimer = setTimeout(() => { flushNfOk(); }, 5000);
     return ok;
   })();
-  try { return await nfOkSaving; } finally { nfOkSaving = null; }
+  try { return await nfOkSaving; }
+  finally {
+    nfOkSaving = null;
+    if (!nfOkTimer && Object.keys(nfOkDirty).some(c => nfOkDirty[c]?.size)) {
+      nfOkTimer = setTimeout(() => { flushNfOk(); }, 0);
+    }
+  }
 }
 
 function custoOkBadge(x) {
@@ -12285,6 +12299,9 @@ async function loadNfUni(co = fteCompany()) {
   if (nfUniLoading.has(co)) return;
   nfUniLoading.add(co);
   try {
+    while (nfUniSaving) await nfUniSaving;
+    if (nfUniDirty[co]?.size) await flushNfUni();
+    while (nfUniSaving) await nfUniSaving;
     const remote = decodeNfUniRec(await fetchExcelRecForCompany(co, NF_UNI_SLOT, true));
     nfUniByCo[co] = mergeNfUniLocal(co, remote);
     nfUniLoaded.add(co);
@@ -12340,12 +12357,18 @@ async function flushNfUni() {
         console.error('[fretes] guardar NF Unilog', co, err);
       }
     }
-    const pending = Object.keys(nfUniDirty).some(co => nfUniDirty[co].size);
+    const pending = Object.keys(nfUniDirty).some(c => nfUniDirty[c]?.size);
     setNfUniStatus(ok ? (pending ? 'A guardar…' : 'Guardado ✓') : 'Erro ao guardar. Nova tentativa em 5 s', ok);
     if (!ok) nfUniTimer = setTimeout(() => { flushNfUni(); }, 5000);
     return ok;
   })();
-  try { return await nfUniSaving; } finally { nfUniSaving = null; }
+  try { return await nfUniSaving; }
+  finally {
+    nfUniSaving = null;
+    if (!nfUniTimer && Object.keys(nfUniDirty).some(c => nfUniDirty[c]?.size)) {
+      nfUniTimer = setTimeout(() => { flushNfUni(); }, 0);
+    }
+  }
 }
 
 /** Apurado B2B por mês: bruto = quinzenal como cobrado; líquido = já sem os CT-e de ajuste. */
@@ -13005,8 +13028,14 @@ function exportQuinzenalWorkbook() {
   fteToast('Excel quinzenal exportado.');
 }
 
-function reloadFretesForCompany() {
+function flushAllFretesEdits() {
   flushNfResp();
+  flushNfOk();
+  flushNfUni();
+}
+
+function reloadFretesForCompany() {
+  flushAllFretesEdits();
   _fteLoadedCompany = null;
   currentNFs = [];
   currentSummary = null;
@@ -13165,12 +13194,9 @@ function initFretes() {
     });
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-      flushNfResp();
-      flushNfOk();
-      flushNfUni();
-    }
+    if (document.visibilityState === 'hidden') flushAllFretesEdits();
   });
+  window.addEventListener('pagehide', flushAllFretesEdits);
   $('exportNfUniBtn')?.addEventListener('click', () => exportNfUniWorkbook());
   bindCteNfSearchInputs();
 
@@ -13277,6 +13303,7 @@ window.styleExportSheet = styleExportSheet;
 window.downloadWorkbook = downloadWorkbook;
 window.getFretesMonthlyCustoRows = getFretesMonthlyCustoRows;
 window.initFretes = initFretes;
+window.flushAllFretesEdits = flushAllFretesEdits;
 window.loadSavedFretesFiles = loadSavedFretesFiles;
 window.FretesSAP = {
   getMap: () => sapNfMap,
