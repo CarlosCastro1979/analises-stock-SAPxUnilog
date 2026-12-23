@@ -1010,6 +1010,36 @@ async function mergeQzPartIntoCompanyPack(targetCo, part) {
  * One-time repair of a restored pack: trim CT-e copies, move other operators' files to their company,
  * persist once (pack.cleanup.version) after a backup of the original stored pack.
  */
+/** B2B files whose Resumo was not read — pago still = Total Frete s/ impostos. */
+function repairQzPackMissingTax(pack) {
+  const factor = QZ_UNILOG_TAX_GROSSUP;
+  const fixed = [];
+  (pack.files || []).forEach(f => {
+    if (f.canal !== 'B2B') return;
+    if (num(f.resumoTotalComImpostos) > 0.01) return;
+    if (num(f.taxFactor) > 1.02) return;
+    const dados = num(f.totalPagoDados) > 0.01 ? num(f.totalPagoDados) : num(f.totalPago);
+    if (!(dados > 0.01)) return;
+    if (num(f.totalPago) > dados * 1.05) return;
+    const names = new Set([f.fileName, f.sourceFileName].filter(Boolean));
+    (pack.b2bRows || []).forEach(r => {
+      if (!names.has(r.fileName)) return;
+      r.pago = num(r.pago) * factor;
+      (r.ctes || []).forEach(c => { c.pago = num(c.pago) * factor; });
+      r.taxFactor = factor;
+    });
+    f.resumoTotalFrete = dados;
+    f.resumoImpostos = dados * (factor - 1);
+    f.resumoTotalComImpostos = dados * factor;
+    f.totalPago = dados * factor;
+    f.taxFactor = factor;
+    f.taxDerived = true;
+    f.taxRepaired = true;
+    fixed.push(f.fileName);
+  });
+  return fixed;
+}
+
 async function migrateQuinzenalPackOnLoad(pack, rawB64, rawName) {
   if (!pack?.files?.length) return;
   const co = fteCompany();
@@ -1018,7 +1048,8 @@ async function migrateQuinzenalPackOnLoad(pack, rawB64, rawName) {
   const foreign = splitQzPackForeignOperators(pack, ownOp);
   const versionRepair = num(pack.cleanup?.version) < QZ_PACK_CLEANUP_VERSION;
   const periodChanged = stats.periodChanged || [];
-  if (!versionRepair && !periodChanged.length && !foreign.size) return;
+  const taxFixed = repairQzPackMissingTax(pack);
+  if (!versionRepair && !periodChanged.length && !foreign.size && !taxFixed.length) return;
   try {
     await backupQuinzenalPackOnce(co, rawB64, rawName);
     if (versionRepair || periodChanged.length) await backupQuinzenalPackForVersion(co, rawB64, rawName);
@@ -1046,15 +1077,17 @@ async function migrateQuinzenalPackOnLoad(pack, rawB64, rawName) {
     fixedRows: (pack.cleanup?.fixedRows || 0) + stats.fixedRows,
     removedCteCopies: (pack.cleanup?.removedCteCopies || 0) + (stats.before - stats.after),
     moved: [...(pack.cleanup?.moved || []), ...moved],
-    periodByDate: [...(pack.cleanup?.periodByDate || []), ...periodChanged.map(c => ({ ...c, at: new Date().toISOString() }))]
+    periodByDate: [...(pack.cleanup?.periodByDate || []), ...periodChanged.map(c => ({ ...c, at: new Date().toISOString() }))],
+    taxRepaired: [...(pack.cleanup?.taxRepaired || []), ...taxFixed]
   };
   const ok = await persistQuinzenalPack(pack, { silent: true });
   console.log('[fretes] quinzenal repair', co, 'persisted', ok, 'fixedRows', stats.fixedRows,
-    'ctes', stats.before, '→', stats.after, 'moved', moved, 'periodByDate', periodChanged);
+    'ctes', stats.before, '→', stats.after, 'moved', moved, 'periodByDate', periodChanged, 'tax', taxFixed);
   const parts = [];
   if (periodChanged.length) parts.push(`período corrigido pelas datas em ${periodChanged.length} ficheiro(s) (${qzPeriodChangedNote(periodChanged)})`);
   if (stats.fixedRows) parts.push(`${stats.before - stats.after} cópias de CT-e removidas em ${stats.fixedRows} NF`);
   moved.forEach(m => parts.push(`${m.files.length} quinzenal(is) ${QZ_OPERATOR_LABEL[m.operator] || m.operator} movidos para ${m.company}`));
+  if (taxFixed.length) parts.push(`impostos 11,25% aplicados em ${taxFixed.length} quinzenal(is) sem Resumo`);
   if (parts.length && ok) fteToast('Quinzenais corrigidos e guardados: ' + parts.join(' · ') + ' (backup na cloud).');
 }
 
@@ -10512,16 +10545,31 @@ function parseQzSheetRows(sheet, canal) {
   return { rows, headers, totalRowPago };
 }
 
+function qzResumoIsFreteCol(c) {
+  const h = String(c || '');
+  return h === 'total frete' || h === 'total do frete'
+    || (/total/.test(h) && /frete/.test(h) && !/nf/.test(h));
+}
+function qzResumoIsImpCol(c) {
+  const h = String(c || '');
+  if (/iss|deduc/.test(h)) return false;
+  return h === 'impostos' || h === 'imposto' || /^impostos?\b/.test(h);
+}
+
 /**
  * Folha Resumo: Total Frete + Impostos → "Total NF" final (pago com impostos).
  * Jan/2026 B2B: 101 405,72 frete + 12 854,24 imp = 114 259,96.
+ * Q-BRASIL Nov/2026: coluna extra «Dedução ISS (2%)» e título RESUMO DAS FATURAS — o Resumo
+ * pode não se chamar «Resumo»; percorre todas as folhas.
  */
 function parseQzResumoTotals(wb) {
   if (!wb?.SheetNames?.length) return null;
   for (const name of wb.SheetNames) {
-    if (!/resumo/i.test(String(name))) continue;
     const raw = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null });
     if (!raw.length) continue;
+    const looksResumo = /resumo/i.test(String(name))
+      || raw.slice(0, 12).some(row => Array.isArray(row)
+        && row.some(c => /resumo das faturas/i.test(String(c || ''))));
     let headerIdx = -1;
     let colFrete = -1;
     let colImp = -1;
@@ -10531,22 +10579,24 @@ function parseQzResumoTotals(wb) {
       const row = raw[i];
       if (!Array.isArray(row)) continue;
       const norms = row.map(c => normCol(c));
-      const iFrete = norms.findIndex(c => c === 'total frete');
-      const iImp = norms.findIndex(c => c === 'impostos' || c === 'imposto');
+      const iFrete = norms.findIndex(qzResumoIsFreteCol);
+      const iImp = norms.findIndex(qzResumoIsImpCol);
       const totalNfIdxs = norms
-        .map((c, j) => (c === 'total nf' ? j : -1))
+        .map((c, j) => (c === 'total nf' || c === 'total n.f' || c === 'total n.f.' ? j : -1))
         .filter(j => j >= 0);
-      if (iFrete < 0 || iImp < 0) continue;
+      if (iFrete < 0) continue;
+      if (iImp < 0 && totalNfIdxs.length < 2 && !looksResumo) continue;
       headerIdx = i;
       colFrete = iFrete;
       colImp = iImp;
       colValorNF = totalNfIdxs.length ? totalNfIdxs[0] : -1;
-      // Second "Total NF" (after Impostos) = frete + impostos (pago Unilog).
+      // Last "Total NF" (after Impostos / ISS) = frete + impostos (pago Unilog).
       colComImp = totalNfIdxs.length >= 2 ? totalNfIdxs[totalNfIdxs.length - 1] : -1;
       if (colComImp < 0) {
-        for (let j = norms.length - 1; j > iImp; j--) {
+        const after = iImp >= 0 ? iImp : iFrete;
+        for (let j = norms.length - 1; j > after; j--) {
           const h = norms[j];
-          if (h === 'total nf' || (h.includes('total') && !h.includes('frete'))) {
+          if (h === 'total nf' || (h.includes('total') && !h.includes('frete') && !h.includes('iss'))) {
             colComImp = j;
             break;
           }
@@ -10558,12 +10608,14 @@ function parseQzResumoTotals(wb) {
 
     const pickRow = (row) => {
       const totalFrete = num(row[colFrete]);
-      const impostos = num(row[colImp]);
+      const impostos = colImp >= 0 ? num(row[colImp]) : 0;
       let totalComImpostos = colComImp >= 0 ? num(row[colComImp]) : 0;
-      if (!(totalComImpostos > 0) && totalFrete > 0) totalComImpostos = totalFrete + impostos;
+      if (!(totalComImpostos > 0) && totalFrete > 0) {
+        totalComImpostos = impostos > 0 ? totalFrete + impostos : totalFrete * QZ_UNILOG_TAX_GROSSUP;
+      }
       return {
         totalFrete,
-        impostos,
+        impostos: impostos || Math.max(0, totalComImpostos - totalFrete),
         totalComImpostos,
         totalValorNF: colValorNF >= 0 ? num(row[colValorNF]) : 0
       };
@@ -10602,7 +10654,9 @@ function qzTaxFactor(fileMeta) {
   const frete = num(fileMeta?.resumoTotalFrete);
   const comImp = num(fileMeta?.resumoTotalComImpostos);
   if (frete > 0.01 && comImp > 0.01) return comImp / frete;
-  return 1;
+  // Dados "Total Fatura" is always without tax. If Resumo was not read (layout novo, ISS, etc.),
+  // apply the Unilog 11,25% gross-up instead of leaving the net freight.
+  return QZ_UNILOG_TAX_GROSSUP;
 }
 
 function attachQzResumoToMeta(wb, fileMeta) {
