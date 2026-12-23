@@ -412,7 +412,9 @@ tr.occ-product-row--opt+tr.occ-moves-sub td{background:#fffbeb;}
 #page-armazem .arm-tab{padding:10px 16px;font-size:12px;font-weight:600;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;}
 #page-armazem .arm-tab.active{color:var(--red);border-bottom-color:var(--red);}
 #page-armazem .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0;}
-@media(max-width:900px){#page-armazem .kpis{grid-template-columns:repeat(2,1fr);}}
+#page-armazem #arm-ctrlNfKpis{grid-template-columns:repeat(5,1fr);}
+@media(max-width:900px){#page-armazem .kpis{grid-template-columns:repeat(2,1fr);}#page-armazem #arm-ctrlNfKpis{grid-template-columns:repeat(2,1fr);}}
+#page-armazem .tbl-wrap tfoot td{position:sticky;bottom:0;background:var(--bg3);font-weight:700;border-top:1px solid var(--border);z-index:1;}
 #page-armazem .kpi{background:#fff;border:1px solid var(--border);border-radius:8px;padding:14px;}
 #page-armazem .kpi .label{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px;font-weight:600;}
 #page-armazem .kpi .value{font-size:20px;font-weight:700;font-family:var(--mono);}
@@ -633,7 +635,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.187 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.188 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2268,7 +2270,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.187 — NF vs apurado em duas colunas:</strong> no Resumo total, a NF da Unilog compara-se com o apurado sem ajustes (quinzenal como cobrado) e com o apurado já com os ajustes validados (82 CT-e fora).
+        <strong>Atualização v1.8.188 — Controlo de NF na armazenagem:</strong> em Avaliação Armazém, ao lado do Catálogo, pões o número e o valor da NF do mês (uma por mês). Compara com o apurado sem ajustes e com o apurado já com os adicionais validados. Grava sozinho.
+        <br><strong>Atualização v1.8.187 — NF vs apurado em duas colunas:</strong> no Resumo total, a NF da Unilog compara-se com o apurado sem ajustes (quinzenal como cobrado) e com o apurado já com os ajustes validados (82 CT-e fora).
         <br><strong>Atualização v1.8.186 — NF da Unilog nos fretes:</strong> em Fretes, Resumo total, pões o número e o valor de cada NF por mês e canal (B2B e B2C na DFB, só B2B na QB). Várias NF por mês. Compara logo com o apurado e grava sozinho.
         <br><strong>Atualização v1.8.185 — Validação dos adicionais:</strong> em cada adicional de armazenagem (lançamento e aba Adicionais) marcas <strong>Validado</strong>, <strong>Não</strong> ou <strong>Parcial</strong> com o valor aceite. Grava sozinho; o Excel leva o estado e o valor.
         <br><strong>Atualização v1.8.184 — Excel das análises:</strong> Avaliação Armazém, Total Custo Unilog e Total Brasil exportam todos os quadros (visão mensal, adicionais por ano, NF, resumo, catálogo) em Excel formatado — valores numéricos, % e totais para trabalhar.
@@ -2774,6 +2777,7 @@ select.cad-inp{cursor:pointer;}
       <div class="arm-tab" data-tab="nf">NF <span data-arm-rate-label>5,5%</span></div>
       <div class="arm-tab" data-tab="adicionais">Adicionais</div>
       <div class="arm-tab" data-tab="catalogo">Catálogo</div>
+      <div class="arm-tab" data-tab="ctrlNf">Controlo de NF</div>
     </div>
 
     <div id="arm-tab-lancamento">
@@ -2978,6 +2982,20 @@ select.cad-inp{cursor:pointer;}
       <p style="font-size:11px;color:var(--muted);margin:0 0 12px;">Mapeamento dos nomes Unilog para categorias do catálogo. Serviços não reconhecidos ficam marcados para validação — alterações guardadas no browser.</p>
       <div class="tbl-wrap">
         <table><thead><tr id="arm-catalogHead"></tr></thead><tbody id="arm-catalogBody"></tbody></table>
+      </div>
+    </div>
+
+    <div id="arm-tab-ctrlNf" style="display:none;">
+      <div class="filters">
+        <label style="font-size:11px;font-weight:600;color:var(--muted);">Ano</label>
+        <select id="arm-ctrlNfYear" onchange="typeof armOnCtrlNfYearChange==='function'&&armOnCtrlNfYearChange()"></select>
+        <span id="arm-ctrlNfStatus" role="status" style="font-size:11px;color:var(--muted);"></span>
+        <button class="btn bg bs" type="button" style="margin-left:auto;" onclick="typeof exportArmCtrlNfExcel==='function'&&exportArmCtrlNfExcel()">⬇ Excel</button>
+      </div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Uma NF de armazenagem por mês (já com imposto). Grava sozinho. A primeira diferença é NF − apurado como cobrado. A segunda é NF − apurado depois da validação dos adicionais. Positivo: a Unilog faturou mais.</p>
+      <div id="arm-ctrlNfKpis" class="kpis"></div>
+      <div class="tbl-wrap">
+        <table id="arm-ctrlNfTbl"><thead><tr id="arm-ctrlNfHead"></tr></thead><tbody id="arm-ctrlNfBody"></tbody><tfoot id="arm-ctrlNfFoot"></tfoot></table>
       </div>
     </div>
   </div>
@@ -11361,7 +11379,7 @@ function applyResizable(){scheduleColResize();}
   }
   load('fretes.js', 'v=1.8.187', function () {
     loadInventarioAcerto();
-    load('armazem.js', 'v=1.0.49', function () {
+    load('armazem.js', 'v=1.0.50', function () {
       load('total-brasil.js', 'v=1.0.4');
       load('insumos.js', 'v=1.0.2', bootApp, bootApp);
     }, function () {

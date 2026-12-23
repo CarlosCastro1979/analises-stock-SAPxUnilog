@@ -1,5 +1,5 @@
-// armazem.js v1.0.49 — validação dos adicionais (ok / não / parcial + valor)
-const ARMAZEM_JS_VERSION = '1.0.49';
+// armazem.js v1.0.50 — Controlo de NF (uma NF por mês vs apurado)
+const ARMAZEM_JS_VERSION = '1.0.50';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -36,6 +36,7 @@ let armNfUploadRows = [];
 const ARM_VENDAS_CACHE_MS = 60_000;
 let armCatalogOverrides = {};
 let armMensalYear = '';
+let armCtrlNfYear = '';
 let armSorts = {
   mensal: { col: 'mesKey', dir: 1 },
   acumulado: { col: 'valor', dir: -1 },
@@ -43,7 +44,8 @@ let armSorts = {
   nfUpload: { col: 'nf', dir: 1 },
   adicionais: { col: 'valor', dir: -1 },
   adicValid: { col: 'mesKey', dir: 1 },
-  catalogo: { col: 'servico', dir: 1 }
+  catalogo: { col: 'servico', dir: 1 },
+  ctrlNf: { col: 'mesKey', dir: 1 }
 };
 
 /** Nome canónico — plain, [AG], [AT], [AREA TECNICA] e [AG/AT] são o mesmo serviço. */
@@ -519,6 +521,35 @@ function armGetMonthPagoComImp(month) {
   return pago + armGetMonthImpostos(month);
 }
 
+/** Adicionais após validação (ok = cobrado, não = 0, parcial = aceite; por decidir = cobrado). */
+function armGetAdicionaisSumAjustado(month) {
+  const fromArr = month?.adicionais || [];
+  const list = fromArr.length
+    ? fromArr
+    : (month?.servicos || []).filter(s => s && !s.isNf && s.catalogId !== 'impostos' && !/^IMPOSTO/i.test(s.normName || ''));
+  if (list.length) {
+    return list.reduce((sum, a) => {
+      const billed = armNum(a.valor);
+      const norm = typeof normalizeServicoName === 'function'
+        ? normalizeServicoName(a.normName || a.rawName)
+        : (a.normName || a.rawName);
+      const aceite = armAdicAceite(month.mesKey, norm, billed);
+      return sum + (aceite == null ? billed : aceite);
+    }, 0);
+  }
+  return armResumoRows(month).filter(s => !s.isNf).reduce((s, r) => {
+    const billed = armNum(r.valor);
+    const aceite = armAdicAceite(month.mesKey, r.normName || r.rawName, billed);
+    return s + (aceite == null ? billed : aceite);
+  }, 0);
+}
+
+/** Apurado com imposto depois dos adicionais validados (impostos recalculados sobre o subtotal ajustado). */
+function armGetMonthPagoComImpAjustado(month) {
+  const sub = armGetNfFee(month) + armGetAdicionaisSumAjustado(month);
+  return sub + armCalcImpostos(sub);
+}
+
 function armLancamentoServicosFromMonth(month) {
   return (month.servicos || [])
     .filter(s => !/^IMPOSTO/i.test(s.normName || ''))
@@ -903,6 +934,7 @@ function armScheduleLancamentoAutosave() {
 /** Company switch: write the pending autosave to the company it was typed for (DOM still shows its rows). */
 function armFlushPendingAutosave() {
   armFlushAdicValidAutosave();
+  armFlushCtrlNf();
   if (!armLancamentoAutosaveTimer) return;
   clearTimeout(armLancamentoAutosaveTimer);
   armLancamentoAutosaveTimer = null;
@@ -2585,7 +2617,7 @@ function switchArmTab(tab) {
   document.querySelectorAll('#page-armazem .arm-tab').forEach(t => {
     t.classList.toggle('active', t.dataset.tab === tab);
   });
-  ['lancamento', 'carregamento', 'mensal', 'resumo', 'nf', 'adicionais', 'catalogo'].forEach(id => {
+  ['lancamento', 'carregamento', 'mensal', 'resumo', 'nf', 'adicionais', 'catalogo', 'ctrlNf'].forEach(id => {
     const el = $arm('tab-' + id);
     if (el) el.style.display = id === tab ? 'block' : 'none';
   });
@@ -2608,6 +2640,7 @@ function renderArmActiveTab() {
   if (armActiveTab === 'nf') renderArmNf();
   if (armActiveTab === 'adicionais') renderArmAdicionais();
   if (armActiveTab === 'catalogo') renderArmCatalogo();
+  if (armActiveTab === 'ctrlNf') renderArmCtrlNf();
   if (typeof scheduleColResize === 'function') scheduleColResize();
 }
 
@@ -3778,6 +3811,7 @@ async function _loadSavedArmazemImpl(co, silent) {
       updateArmFileZone();
       renderArmDfbGate();
       if (armInited) renderArmActiveTab();
+      loadArmCtrlNf(co);
       const stale = (armPack.months || []).filter(m => !(m.servicos?.length)).length;
       if (!silent) {
         armToast(
@@ -3791,6 +3825,7 @@ async function _loadSavedArmazemImpl(co, silent) {
     // No row yet for this company — confirmed empty, first save may create it.
     armCloudMonthCount = 0;
     if (armPackCompany !== co) { armPack = null; armPackCompany = co; }
+    loadArmCtrlNf(co);
     console.log('[armazem] no saved pack for', co);
     if (!silent) armToast(`Sem dados Armazém guardados para ${co}.`, 'info');
   } catch (e) {
@@ -4097,6 +4132,393 @@ function armAdicionaisLinhasAoa(months) {
   return aoa;
 }
 
+// ── Controlo de NF (armazenagem) — uma NF por mês, autosave na cloud ──
+const ARM_CTRL_NF_SLOT = 'armazem_nf_unilog';
+const ARM_CTRL_NF_SAVE_MS = 1000;
+const ARM_CTRL_NF_TOL = 1;
+/** co → { mesKey: { nf, valor, updatedAt } } */
+const armCtrlNfByCo = {};
+const armCtrlNfLoaded = new Set();
+const armCtrlNfLoading = new Set();
+const armCtrlNfDirty = {};
+let armCtrlNfTimer = null;
+let armCtrlNfSaving = null;
+
+function armCtrlNfMap(co = armCompany()) {
+  return armCtrlNfByCo[co] || (armCtrlNfByCo[co] = {});
+}
+function armCtrlNfIsBlank(e) {
+  return !e || (!String(e.nf || '').trim() && !armNum(e.valor));
+}
+function armFmtCtrlNfValor(v) {
+  const n = armNum(v);
+  return n ? n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
+}
+function armDecodeCtrlNfRec(rec) {
+  if (!rec?.file_data) return {};
+  const parsed = JSON.parse(new TextDecoder().decode(base64ToArrayBuffer(rec.file_data)));
+  return parsed?.months && typeof parsed.months === 'object' ? parsed.months : {};
+}
+function armMergeCtrlNfLocal(co, remote) {
+  const local = armCtrlNfByCo[co] || {};
+  const out = { ...remote };
+  (armCtrlNfDirty[co] || new Set()).forEach(mesKey => {
+    if (local[mesKey] && !armCtrlNfIsBlank(local[mesKey])) out[mesKey] = local[mesKey];
+    else delete out[mesKey];
+  });
+  Object.keys(local).forEach(k => { if (armCtrlNfIsBlank(local[k])) out[k] = local[k]; });
+  return out;
+}
+async function armFetchCtrlNfRec(co) {
+  const { data, error } = await db.from('logistica_excel_files')
+    .select('slot,file_name,uploaded_at,file_data')
+    .eq('company', co).eq('slot', ARM_CTRL_NF_SLOT);
+  if (error) throw error;
+  return (data || [])[0] || null;
+}
+function armSetCtrlNfStatus(msg, ok) {
+  const el = $arm('ctrlNfStatus');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.style.color = ok === false ? '#b3261e' : 'var(--muted)';
+}
+
+async function loadArmCtrlNf(co = armCompany()) {
+  if (typeof db === 'undefined' || armCtrlNfLoading.has(co)) return;
+  armCtrlNfLoading.add(co);
+  try {
+    const remote = armDecodeCtrlNfRec(await armFetchCtrlNfRec(co));
+    armCtrlNfByCo[co] = armMergeCtrlNfLocal(co, remote);
+    armCtrlNfLoaded.add(co);
+    if (co === armCompany() && armActiveTab === 'ctrlNf') renderArmCtrlNf(true);
+  } catch (err) {
+    console.warn('[armazem] load Controlo NF', co, err);
+    if (co === armCompany()) armSetCtrlNfStatus('Não consegui ler as NF guardadas. Volta a abrir esta aba.', false);
+  } finally {
+    armCtrlNfLoading.delete(co);
+  }
+}
+
+function armTouchCtrlNf(co, mesKey) {
+  (armCtrlNfDirty[co] || (armCtrlNfDirty[co] = new Set())).add(mesKey);
+  armSetCtrlNfStatus('A guardar…');
+  clearTimeout(armCtrlNfTimer);
+  armCtrlNfTimer = setTimeout(() => { armFlushCtrlNf(); }, ARM_CTRL_NF_SAVE_MS);
+}
+
+async function armFlushCtrlNf() {
+  clearTimeout(armCtrlNfTimer);
+  armCtrlNfTimer = null;
+  while (armCtrlNfSaving) await armCtrlNfSaving;
+  const cos = Object.keys(armCtrlNfDirty).filter(co => armCtrlNfDirty[co].size);
+  if (!cos.length) return true;
+  if (typeof db === 'undefined') return false;
+  armCtrlNfSaving = (async () => {
+    let ok = true;
+    for (const co of cos) {
+      const keys = [...armCtrlNfDirty[co]];
+      armCtrlNfDirty[co] = new Set();
+      try {
+        const months = armDecodeCtrlNfRec(await armFetchCtrlNfRec(co));
+        const local = armCtrlNfMap(co);
+        keys.forEach(mesKey => {
+          if (armCtrlNfIsBlank(local[mesKey])) delete months[mesKey];
+          else months[mesKey] = { ...local[mesKey] };
+        });
+        const json = JSON.stringify({ version: 1, company: co, updatedAt: new Date().toISOString(), months });
+        const bytes = new TextEncoder().encode(json);
+        const { error } = await db.from('logistica_excel_files').upsert({
+          company: co, slot: ARM_CTRL_NF_SLOT,
+          file_name: `nf_armazem_${Object.keys(months).length}.json`,
+          uploaded_at: new Date().toISOString(),
+          file_data: arrayBufferToBase64(bytes.buffer)
+        }, { onConflict: 'company,slot' });
+        if (error) throw error;
+        armCtrlNfByCo[co] = armMergeCtrlNfLocal(co, months);
+      } catch (err) {
+        ok = false;
+        keys.forEach(k => armCtrlNfDirty[co].add(k));
+        console.error('[armazem] guardar Controlo NF', co, err);
+      }
+    }
+    const pending = Object.keys(armCtrlNfDirty).some(co => armCtrlNfDirty[co].size);
+    armSetCtrlNfStatus(ok ? (pending ? 'A guardar…' : 'Guardado ✓') : 'Erro ao guardar. Nova tentativa em 5 s', ok);
+    if (ok && !pending && typeof showSaveIndicator === 'function') showSaveIndicator();
+    if (!ok) armCtrlNfTimer = setTimeout(() => { armFlushCtrlNf(); }, 5000);
+    return ok;
+  })();
+  try { return await armCtrlNfSaving; } finally { armCtrlNfSaving = null; }
+}
+
+function armCtrlNfMonthMap() {
+  const map = {};
+  (armPack?.months || []).forEach(m => {
+    if (m?.mesKey && /^\d{4}-\d{2}$/.test(m.mesKey)) map[m.mesKey] = m;
+  });
+  return map;
+}
+
+function armCtrlNfEnumerateMes(year) {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const start = (typeof FRETES_OPS_START_MES === 'string' && FRETES_OPS_START_MES) || '2025-11';
+  const keys = new Set(Object.keys(armCtrlNfMonthMap()));
+  Object.keys(armCtrlNfMap()).forEach(k => keys.add(k));
+  let y = Number(start.slice(0, 4)), m = Number(start.slice(5, 7));
+  const [ty, tm] = today.split('-').map(Number);
+  while (y < ty || (y === ty && m <= tm)) {
+    keys.add(`${y}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  if (armIsQbrasil() && year) {
+    for (let i = 1; i <= 12; i++) keys.add(`${year}-${String(i).padStart(2, '0')}`);
+  }
+  return [...keys].filter(k => /^\d{4}-\d{2}$/.test(k) && (!year || k.startsWith(year + '-'))).sort();
+}
+
+function armCtrlNfDifHtml(dif) {
+  if (dif == null) return '—';
+  if (Math.abs(dif) <= ARM_CTRL_NF_TOL) return '<span style="color:var(--green)">✓ bate</span>';
+  const color = dif > 0 ? 'var(--red)' : 'var(--green)';
+  const sign = dif > 0 ? '+' : '';
+  return `<span style="color:${color}">${sign}${armFmtMoney(dif)}</span>`;
+}
+
+function armBuildCtrlNfRows(year) {
+  const months = armCtrlNfMonthMap();
+  const entries = armCtrlNfMap();
+  const rows = armCtrlNfEnumerateMes(year).map(mesKey => {
+    const month = months[mesKey] || { mesKey, servicos: [], adicionais: [] };
+    const e = entries[mesKey] || { nf: '', valor: 0 };
+    const total = armNum(e.valor);
+    const bruto = armGetMonthPagoComImp(month);
+    const liq = armGetMonthPagoComImpAjustado(month);
+    return {
+      mesKey,
+      mesLabel: armMesLabel(mesKey),
+      nf: String(e.nf || '').trim(),
+      valor: total,
+      bruto,
+      liq,
+      difBruto: total ? total - bruto : null,
+      difLiq: total ? total - liq : null
+    };
+  });
+  return armApplySort(rows, 'ctrlNf', {
+    mesKey: r => r.mesKey,
+    nf: r => r.nf,
+    valor: r => r.valor,
+    bruto: r => r.bruto,
+    difBruto: r => r.difBruto,
+    liq: r => r.liq,
+    difLiq: r => r.difLiq
+  });
+}
+
+function armCtrlNfTotals(rows) {
+  const comNf = rows.filter(r => r.difBruto != null);
+  return {
+    n: comNf.length,
+    valor: rows.reduce((s, r) => s + r.valor, 0),
+    bruto: rows.reduce((s, r) => s + r.bruto, 0),
+    liq: rows.reduce((s, r) => s + r.liq, 0),
+    difBruto: comNf.length ? comNf.reduce((s, r) => s + r.difBruto, 0) : null,
+    difLiq: comNf.length ? comNf.reduce((s, r) => s + r.difLiq, 0) : null
+  };
+}
+
+function armPickCtrlNfYear() {
+  const years = [...new Set(armCtrlNfEnumerateMes('').map(k => k.slice(0, 4)).filter(y => /^\d{4}$/.test(y)))].sort();
+  const now = String(new Date().getFullYear());
+  if (!years.includes(now)) years.push(now);
+  years.sort();
+  const sel = $arm('ctrlNfYear');
+  const prev = (sel && sel.value) || armCtrlNfYear;
+  const year = years.includes(prev) ? prev : (years[years.length - 1] || now);
+  armCtrlNfYear = year;
+  if (sel) {
+    sel.innerHTML = years.map(y => `<option value="${y}">${y}</option>`).join('');
+    if (year) sel.value = year;
+  }
+  return year;
+}
+
+function armCtrlNfFootHtml(rows) {
+  const t = armCtrlNfTotals(rows);
+  return `<tr>
+    <td>Total</td>
+    <td></td>
+    <td class="right">${t.valor ? armFmtMoney(t.valor) : '—'}</td>
+    <td class="right">${t.bruto ? armFmtMoney(t.bruto) : '—'}</td>
+    <td class="right">${armCtrlNfDifHtml(t.difBruto)}</td>
+    <td class="right">${t.liq ? armFmtMoney(t.liq) : '—'}</td>
+    <td class="right">${armCtrlNfDifHtml(t.difLiq)}</td>
+  </tr>`;
+}
+
+function armPaintCtrlNfRow(mesKey) {
+  const tr = $arm('ctrlNfBody')?.querySelector(`tr[data-mes="${mesKey}"]`);
+  if (!tr) return;
+  const year = armCtrlNfYear;
+  const rows = armBuildCtrlNfRows(year);
+  const row = rows.find(r => r.mesKey === mesKey);
+  if (!row) return;
+  const cells = tr.querySelectorAll('td');
+  if (cells[3]) cells[3].textContent = row.bruto ? armFmtMoney(row.bruto) : '—';
+  if (cells[4]) cells[4].innerHTML = armCtrlNfDifHtml(row.difBruto);
+  if (cells[5]) cells[5].textContent = row.liq ? armFmtMoney(row.liq) : '—';
+  if (cells[6]) cells[6].innerHTML = armCtrlNfDifHtml(row.difLiq);
+  const foot = $arm('ctrlNfFoot');
+  if (foot) foot.innerHTML = armCtrlNfFootHtml(rows);
+  armPaintCtrlNfKpis(rows);
+}
+
+function armPaintCtrlNfKpis(rows) {
+  const kpis = $arm('ctrlNfKpis');
+  if (!kpis) return;
+  const t = armCtrlNfTotals(rows);
+  kpis.innerHTML = `
+    <div class="kpi"><div class="label">Meses com NF</div><div class="value">${t.n}</div></div>
+    <div class="kpi"><div class="label">Total NF</div><div class="value">${armFmtMoney(t.valor)}</div></div>
+    <div class="kpi"><div class="label">Apurado s/ ajustes</div><div class="value">${armFmtMoney(t.bruto)}</div></div>
+    <div class="kpi"><div class="label">Dif. s/ ajustes</div><div class="value">${t.difBruto == null ? '—' : armFmtMoney(t.difBruto)}</div></div>
+    <div class="kpi"><div class="label">Dif. c/ ajustes</div><div class="value">${t.difLiq == null ? '—' : armFmtMoney(t.difLiq)}</div></div>`;
+}
+
+function renderArmCtrlNf(force) {
+  const co = armCompany();
+  const body = $arm('ctrlNfBody');
+  if (!body) return;
+  const year = armPickCtrlNfYear();
+  if (!armCtrlNfLoaded.has(co)) {
+    body.dataset.view = '';
+    body.innerHTML = '<tr><td colspan="7" class="empty">A ler as NF guardadas…</td></tr>';
+    const foot = $arm('ctrlNfFoot');
+    if (foot) foot.innerHTML = '';
+    const kpis = $arm('ctrlNfKpis');
+    if (kpis) kpis.innerHTML = '';
+    loadArmCtrlNf(co);
+    return;
+  }
+  const viewKey = `${co}|${year}`;
+  if (!force && body.dataset.view === viewKey && body.contains(document.activeElement)
+    && document.activeElement.tagName === 'INPUT') {
+    armPaintCtrlNfKpis(armBuildCtrlNfRows(year));
+    return;
+  }
+  body.dataset.view = viewKey;
+  const head = $arm('ctrlNfHead');
+  if (head) {
+    head.innerHTML = [
+      sortTh('ctrlNf', 'mesKey', 'Mês'),
+      sortTh('ctrlNf', 'nf', 'NF da Unilog'),
+      sortTh('ctrlNf', 'valor', 'Valor NF', 'right'),
+      sortTh('ctrlNf', 'bruto', 'Apurado s/ ajustes', 'right'),
+      sortTh('ctrlNf', 'difBruto', 'Dif. s/ ajustes', 'right'),
+      sortTh('ctrlNf', 'liq', 'Apurado c/ ajustes', 'right'),
+      sortTh('ctrlNf', 'difLiq', 'Dif. c/ ajustes', 'right')
+    ].join('');
+  }
+  const table = $arm('ctrlNfTbl');
+  if (table) {
+    table.dataset.managedSort = 'arm';
+    armEnsureTableCols(table, 7);
+  }
+  const rows = armBuildCtrlNfRows(year);
+  body.innerHTML = rows.map(r => `<tr data-mes="${armEsc(r.mesKey)}">
+    <td><strong>${armEsc(r.mesLabel)}</strong></td>
+    <td>
+      <input class="cad-inp" style="width:120px" data-mes="${armEsc(r.mesKey)}" data-f="nf" value="${armEsc(r.nf)}" placeholder="Nº da NF" aria-label="Número da NF ${armEsc(r.mesLabel)}" oninput="armOnCtrlNfInput(this)">
+    </td>
+    <td class="right">
+      <input class="cad-inp" style="width:130px;text-align:right" inputmode="decimal" data-mes="${armEsc(r.mesKey)}" data-f="valor" value="${armEsc(armFmtCtrlNfValor(r.valor))}" placeholder="Valor R$" aria-label="Valor da NF ${armEsc(r.mesLabel)}" oninput="armOnCtrlNfInput(this)" onblur="armOnCtrlNfValorBlur(this)">
+    </td>
+    <td class="right">${r.bruto ? armFmtMoney(r.bruto) : '—'}</td>
+    <td class="right">${armCtrlNfDifHtml(r.difBruto)}</td>
+    <td class="right">${r.liq ? armFmtMoney(r.liq) : '—'}</td>
+    <td class="right">${armCtrlNfDifHtml(r.difLiq)}</td>
+  </tr>`).join('');
+  const foot = $arm('ctrlNfFoot');
+  if (foot) foot.innerHTML = armCtrlNfFootHtml(rows);
+  armPaintCtrlNfKpis(rows);
+}
+
+function armOnCtrlNfYearChange() {
+  const sel = $arm('ctrlNfYear');
+  armCtrlNfYear = sel?.value || '';
+  renderArmCtrlNf(true);
+}
+
+function armOnCtrlNfInput(inp) {
+  if (!inp) return;
+  const mesKey = inp.dataset.mes;
+  const field = inp.dataset.f;
+  if (!mesKey || !field) return;
+  const co = armCompany();
+  const map = armCtrlNfMap(co);
+  const cur = map[mesKey] || { nf: '', valor: 0 };
+  if (field === 'nf') cur.nf = String(inp.value || '').trim();
+  else cur.valor = armNum(inp.value);
+  cur.updatedAt = new Date().toISOString();
+  map[mesKey] = cur;
+  armTouchCtrlNf(co, mesKey);
+  armPaintCtrlNfRow(mesKey);
+}
+
+function armOnCtrlNfValorBlur(inp) {
+  if (!inp) return;
+  armOnCtrlNfInput(inp);
+  inp.value = armFmtCtrlNfValor(armNum(inp.value));
+}
+
+function armCtrlNfExportRows(year) {
+  return armBuildCtrlNfRows(year);
+}
+
+function exportArmCtrlNfExcel() {
+  if (typeof XLSX === 'undefined' || !XLSX.utils) {
+    armToast('Excel não carregado — recarrega a página.', 'error');
+    return;
+  }
+  if (!armCtrlNfLoaded.has(armCompany())) {
+    armToast('As NF ainda estão a carregar.');
+    return;
+  }
+  const year = armCtrlNfYear || armPickCtrlNfYear();
+  const rows = armCtrlNfExportRows(year);
+  if (!rows.length) { armToast('Sem meses para exportar.'); return; }
+  const t = armCtrlNfTotals(rows);
+  const aoa = [
+    ['Controlo de NF — Armazém ' + armCompany() + (year ? ' · ' + year : '')],
+    ['Mês', 'Nº NF', 'Valor NF', 'Apurado s/ ajustes', 'Dif. s/ ajustes', 'Apurado c/ ajustes', 'Dif. c/ ajustes'],
+    ...rows.map(r => [
+      r.mesLabel, r.nf || '', r.valor || null, r.bruto || null,
+      r.difBruto, r.liq || null, r.difLiq
+    ]),
+    ['Total', '', t.valor || null, t.bruto || null, t.difBruto, t.liq || null, t.difLiq]
+  ];
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  XLSX.utils.book_append_sheet(wb, ws, 'Controlo NF');
+  armWriteWorkbook(wb, `NF_Unilog_armazem_${armCompany()}_${year || 'todos'}.xlsx`);
+  armToast(`Exportado: ${rows.length}${year ? ` (filtrado · ${year})` : ''}`);
+}
+
+function armCtrlNfExportAoa(months) {
+  const year = '';
+  const packKeys = new Set((months || []).map(m => m.mesKey).filter(Boolean));
+  const rows = armBuildCtrlNfRows(year).filter(r => packKeys.has(r.mesKey) || r.valor || r.nf);
+  const t = armCtrlNfTotals(rows);
+  return [
+    ['Controlo de NF — Armazém ' + armCompany()],
+    [],
+    ['Mês', 'Nº NF', 'Valor NF', 'Apurado s/ ajustes', 'Dif. s/ ajustes', 'Apurado c/ ajustes', 'Dif. c/ ajustes'],
+    ...rows.map(r => [r.mesLabel, r.nf || '', r.valor || null, r.bruto || null, r.difBruto, r.liq || null, r.difLiq]),
+    ['Total', '', t.valor || null, t.bruto || null, t.difBruto, t.liq || null, t.difLiq]
+  ];
+}
+
 function exportArmazemWorkbook() {
   if (typeof XLSX === 'undefined' || !XLSX.utils) {
     armToast('Excel não carregado — recarrega a página.', 'error');
@@ -4131,6 +4553,13 @@ function exportArmazemWorkbook() {
     freeze: freezeTop
   });
 
+  if (armCtrlNfLoaded.has(armCompany())) {
+    armAppendAoaSheet(wb, used, 'Controlo NF', armCtrlNfExportAoa(months), {
+      cols: [16, 14, 14, 16, 16, 16, 16],
+      freeze: freezeTop
+    });
+  }
+
   const agg = aggregateResumoByNorm(months);
   armAppendAoaSheet(wb, used, 'Resumo total', exportResumoSheetRows(
     agg.map(r => ({ ...r, rawName: r.normName })),
@@ -4153,6 +4582,7 @@ function exportArmazemWorkbook() {
 
 function armClearCompanyState() {
   armMensalYear = '';
+  armCtrlNfYear = '';
   armFlushPendingAutosave();
   clearTimeout(armContractAutosaveTimer);
   armContractAutosaveTimer = null;
@@ -4223,6 +4653,10 @@ function initArmazem() {
   document.querySelectorAll('#page-armazem .arm-tab').forEach(t => {
     t.addEventListener('click', () => switchArmTab(t.dataset.tab));
   });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') armFlushCtrlNf();
+  });
+  window.addEventListener('pagehide', () => { armFlushCtrlNf(); });
 
   $arm('lancLoadBtn')?.addEventListener('click', () => armLoadLancamentoDraft());
   $arm('lancAddRowBtn')?.addEventListener('click', () => armLancamentoAddRow());
@@ -4381,3 +4815,8 @@ window.armSaveLancamento = armSaveLancamento;
 window.armLoadLancamentoDraft = armLoadLancamentoDraft;
 window.armLancamentoResetImpostosAuto = armLancamentoResetImpostosAuto;
 window.armProcessNfUpload = armProcessNfUpload;
+window.armOnCtrlNfYearChange = armOnCtrlNfYearChange;
+window.armOnCtrlNfInput = armOnCtrlNfInput;
+window.armOnCtrlNfValorBlur = armOnCtrlNfValorBlur;
+window.exportArmCtrlNfExcel = exportArmCtrlNfExcel;
+window.renderArmCtrlNf = renderArmCtrlNf;
