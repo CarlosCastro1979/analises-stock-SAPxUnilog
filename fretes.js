@@ -150,7 +150,8 @@ function fteShowAnalysisLoading(tab, label) {
     'analise-cte': 'cteEmpty',
     'analise-b2c': 'b2cEmpty',
     'cte-vs-qz': 'b2bEmpty',
-    'resumo-total': 'resumoEmpty'
+    'resumo-total': 'resumoEmpty',
+    'ctrl-nf': 'nfUniEmpty'
   };
   const emptyId = map[tab];
   if (!emptyId) return;
@@ -159,7 +160,8 @@ function fteShowAnalysisLoading(tab, label) {
     cteEmpty: 'cteContent',
     b2cEmpty: 'b2cContent',
     b2bEmpty: 'b2bContent',
-    resumoEmpty: 'resumoContent'
+    resumoEmpty: 'resumoContent',
+    nfUniEmpty: 'nfUniContent'
   };
   const content = $(contentMap[emptyId]);
   if (empty) {
@@ -248,9 +250,17 @@ function checkFteBtn() {
   if (btn) btn.disabled = !(fteCteBuffer || fteSapBuffer || fteQzPendingFiles.length || quinzenalPack?.files?.length);
 }
 
-const FTE_TAB_IDS = ['carregamento', 'analise-cte', 'analise-b2c', 'cte-vs-qz', 'resumo-total'];
+const FTE_TAB_IDS = ['carregamento', 'analise-cte', 'analise-b2c', 'cte-vs-qz', 'resumo-total', 'ctrl-nf'];
 
-const FTE_ANALYSIS_TABS = new Set(['analise-cte', 'analise-b2c', 'cte-vs-qz', 'resumo-total']);
+const FTE_ANALYSIS_TABS = new Set(['analise-cte', 'analise-b2c', 'cte-vs-qz', 'resumo-total', 'ctrl-nf']);
+
+function fteRenderActiveTab(tab) {
+  if (tab === 'analise-cte') renderCteSubPanels();
+  else if (tab === 'analise-b2c') renderB2cAnalysisTab();
+  else if (tab === 'cte-vs-qz') renderB2bCompareTab();
+  else if (tab === 'resumo-total') renderResumoTotal();
+  else if (tab === 'ctrl-nf') renderCtrlNfTab();
+}
 
 function syncFteQbChrome() {
   const qb = fteIsQbrasil();
@@ -279,10 +289,7 @@ function switchFteTab(tab) {
     fteShowAnalysisLoading(tab, 'A carregar Fretes da cloud…');
     const paintThenLoad = () => {
       loadSavedFretesFiles(true).then(() => {
-        if (tab === 'analise-cte') renderCteSubPanels();
-        else if (tab === 'analise-b2c') renderB2cAnalysisTab();
-        else if (tab === 'cte-vs-qz') renderB2bCompareTab();
-        else if (tab === 'resumo-total') renderResumoTotal();
+        fteRenderActiveTab(tab);
         // SAP map alone is not enough for Resumo/Análise — surface failure even if ok===true.
         if (!fteHasAnalysisData()) {
           fteToastError('Quinzenais não restaurados da cloud — usa «Carregar último guardado» em Carregamento.');
@@ -297,10 +304,7 @@ function switchFteTab(tab) {
     catch (_) { setTimeout(paintThenLoad, 0); }
     return;
   }
-  if (tab === 'analise-cte') renderCteSubPanels();
-  if (tab === 'analise-b2c') renderB2cAnalysisTab();
-  if (tab === 'cte-vs-qz') renderB2bCompareTab();
-  if (tab === 'resumo-total') renderResumoTotal();
+  fteRenderActiveTab(tab);
 }
 
 function switchCteSub(sub) {
@@ -7101,6 +7105,7 @@ function fteOnYearChange(value) {
     renderQzB2c();
   }
   renderResumoTotal();
+  renderCtrlNfTab();
   renderTable();
 }
 
@@ -7533,6 +7538,7 @@ function renderAll() {
     if ($('tab-analise-b2c')?.style.display === 'block') renderB2cAnalysisTab();
     if ($('tab-cte-vs-qz')?.style.display === 'block') renderB2bCompareTab();
     if ($('tab-resumo-total')?.style.display === 'block') renderResumoTotal();
+    if ($('tab-ctrl-nf')?.style.display === 'block') renderCtrlNfTab();
   }
   refreshCustoUnilogIfVisible();
 }
@@ -9776,11 +9782,7 @@ async function _loadSavedFretesFilesImpl(silent = false) {
     updateQzFileNote();
     updateFretesFileStatus();
     renderLoadCoverageSummary();
-    const activeTab = document.querySelector('.fte-tab.active')?.dataset?.tab;
-    if (activeTab === 'analise-cte') renderCteSubPanels();
-    else if (activeTab === 'analise-b2c') renderB2cAnalysisTab();
-    else if (activeTab === 'cte-vs-qz') renderB2bCompareTab();
-    else if (activeTab === 'resumo-total') renderResumoTotal();
+    fteRenderActiveTab(document.querySelector('.fte-tab.active')?.dataset?.tab);
     refreshCustoUnilogIfVisible();
     return true;
   }
@@ -9988,11 +9990,7 @@ async function _loadSavedFretesFilesImpl(silent = false) {
   }
 
   await fteYield('A desenhar tabelas…');
-  const activeTab = document.querySelector('.fte-tab.active')?.dataset?.tab;
-  if (activeTab === 'analise-cte') renderCteSubPanels();
-  else if (activeTab === 'analise-b2c') renderB2cAnalysisTab();
-  else if (activeTab === 'cte-vs-qz') renderB2bCompareTab();
-  else if (activeTab === 'resumo-total') renderResumoTotal();
+  fteRenderActiveTab(document.querySelector('.fte-tab.active')?.dataset?.tab);
   refreshCustoUnilogIfVisible();
   return cteOk || qzLoaded || qzCteBuilt || fteHasAnalysisData() || isSapLoaded();
 }
@@ -11808,10 +11806,7 @@ async function loadSavedQuinzenalPack(silent, meta, opts = {}) {
     updateQzProcessStatus();
     if (!silent) fteToast(`Quinzenais restaurados: ${c?.b2c || 0} B2C · ${c?.b2b || 0} B2B`);
     if (!opts?.skipRender) {
-      const activeTab = document.querySelector('.fte-tab.active')?.dataset?.tab;
-      if (activeTab === 'analise-b2c') renderB2cAnalysisTab();
-      else if (activeTab === 'cte-vs-qz') renderB2bCompareTab();
-      else if (activeTab === 'resumo-total') renderResumoTotal();
+      fteRenderActiveTab(document.querySelector('.fte-tab.active')?.dataset?.tab);
     }
     return true;
   } catch (err) {
@@ -12503,12 +12498,36 @@ function exportNfUniWorkbook() {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cmp), 'NF x apurado');
   if (nfs.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(nfs), 'NF');
   downloadWorkbook(wb, `NF_Unilog_fretes_${fteCompany()}_${fteYearFilter || 'todos'}.xlsx`);
-  fteToast(`Exportado: ${rows.length} linhas${fteYearFilter ? ` (${fteYearFilter})` : ''}`);
+  fteToast(`Exportado: ${rows.length}${fteYearFilter ? ` (filtrado · ${fteYearFilter})` : ''}`);
+}
+
+function nfUniYears() {
+  const years = fteAllTransportYears();
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const start = (typeof FRETES_OPS_START_MES === 'string' && FRETES_OPS_START_MES) || '2025-11';
+  enumerateMesKeysInclusive(start, today).forEach(k => {
+    const y = String(k).slice(0, 4);
+    if (/^\d{4}$/.test(y) && !years.includes(y)) years.push(y);
+  });
+  Object.values(nfUniMap()).forEach(e => {
+    const y = String(e.mesKey || '').slice(0, 4);
+    if (/^\d{4}$/.test(y) && !years.includes(y)) years.push(y);
+  });
+  return years.sort();
+}
+
+function renderCtrlNfTab() {
+  const empty = $('nfUniEmpty');
+  const content = $('nfUniContent');
+  if (empty) empty.style.display = 'none';
+  if (content) content.style.display = 'block';
+  fteSyncYearSelect('yearCtrlNf', nfUniYears());
+  renderNfUni(true);
 }
 
 function renderResumoTotal() {
   renderResumoTotalMain();
-  if ($('resumoContent')?.style.display !== 'none') renderNfUni();
 }
 
 function renderResumoTotalMain() {

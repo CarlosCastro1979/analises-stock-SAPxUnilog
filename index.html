@@ -267,7 +267,7 @@ tr.occ-product-row--opt+tr.occ-moves-sub td{background:#fffbeb;}
 .uz input{display:none;}
 
 /* FRETES CT-e × NF */
-#page-fretes .fte-tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:16px;}
+#page-fretes .fte-tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:16px;flex-wrap:wrap;}
 #page-fretes .fte-tab{padding:10px 16px;font-size:12px;font-weight:600;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;}
 #page-fretes .fte-tab.active{color:var(--red);border-bottom-color:var(--red);}
 #page-fretes .kpis,#page-fretes .fte-kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:16px 0;}
@@ -635,7 +635,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.188 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.189 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2231,6 +2231,7 @@ select.cad-inp{cursor:pointer;}
       <div class="fte-tab" data-tab="analise-b2c">Análise B2C</div>
       <div class="fte-tab" data-tab="cte-vs-qz">CT-e vs Unilog Qz</div>
       <div class="fte-tab" data-tab="resumo-total">Resumo total</div>
+      <div class="fte-tab" data-tab="ctrl-nf">Controlo de NF</div>
     </div>
 
     <!-- Tab 1: Carregamento de dados -->
@@ -2270,7 +2271,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.188 — Controlo de NF na armazenagem:</strong> em Avaliação Armazém, ao lado do Catálogo, pões o número e o valor da NF do mês (uma por mês). Compara com o apurado sem ajustes e com o apurado já com os adicionais validados. Grava sozinho.
+        <strong>Atualização v1.8.189 — Controlo de NF nos fretes:</strong> em Fretes, o número e o valor das NF da Unilog passam para um menu próprio, ao lado do Resumo total — o mesmo nome da armazenagem. Várias NF por mês e canal. Grava sozinho.
+        <br><strong>Atualização v1.8.188 — Controlo de NF na armazenagem:</strong> em Avaliação Armazém, ao lado do Catálogo, pões o número e o valor da NF do mês (uma por mês). Compara com o apurado sem ajustes e com o apurado já com os adicionais validados. Grava sozinho.
         <br><strong>Atualização v1.8.187 — NF vs apurado em duas colunas:</strong> no Resumo total, a NF da Unilog compara-se com o apurado sem ajustes (quinzenal como cobrado) e com o apurado já com os ajustes validados (82 CT-e fora).
         <br><strong>Atualização v1.8.186 — NF da Unilog nos fretes:</strong> em Fretes, Resumo total, pões o número e o valor de cada NF por mês e canal (B2B e B2C na DFB, só B2B na QB). Várias NF por mês. Compara logo com o apurado e grava sozinho.
         <br><strong>Atualização v1.8.185 — Validação dos adicionais:</strong> em cada adicional de armazenagem (lançamento e aba Adicionais) marcas <strong>Validado</strong>, <strong>Não</strong> ou <strong>Parcial</strong> com o valor aceite. Grava sozinho; o Excel leva o estado e o valor.
@@ -2737,12 +2739,20 @@ select.cad-inp{cursor:pointer;}
             <th class="right" title="Frete total ÷ Faturação total">% frete total</th>
           </tr></thead><tbody id="fte-resumoMonthBody"></tbody></table>
         </div>
-        <div style="display:flex;align-items:center;gap:12px;margin-top:20px;">
-          <div class="section-title" style="margin:0;">NF da Unilog × apurado</div>
+      </div>
+    </div>
+
+    <!-- Tab 6: Controlo de NF -->
+    <div id="fte-tab-ctrl-nf" style="display:none;">
+      <div id="fte-nfUniEmpty" class="empty" style="display:none;"></div>
+      <div id="fte-nfUniContent">
+        <div class="filters">
+          <label for="fte-yearCtrlNf" style="font-size:11px;font-weight:600;color:var(--muted);">Ano</label>
+          <select id="fte-yearCtrlNf" class="fte-year-filter" onchange="fteOnYearChange(this.value)"></select>
           <span id="fte-nfUniStatus" role="status" style="font-size:11px;color:var(--muted);"></span>
           <button class="btn bg bs" type="button" id="fte-exportNfUniBtn" style="margin-left:auto;">⬇ Excel</button>
         </div>
-        <p style="font-size:12px;color:var(--muted);margin:6px 0 10px;">Põe o número e o valor de cada NF de frete (já com imposto). Podes ter várias no mesmo mês. Grava sozinho. A primeira diferença é NF − apurado das quinzenais ainda com os CT-e depois abatidos. A segunda é NF − apurado depois dos ajustes validados (82 CT-e Unilog). Positivo: a Unilog faturou mais. Nos totais, a diferença só conta os meses que já têm NF.</p>
+        <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">Põe o número e o valor de cada NF de frete (já com imposto). Podes ter várias no mesmo mês. B2B e B2C na DFB; na Q-BRASIL só B2B. Grava sozinho. A primeira diferença é NF − apurado das quinzenais ainda com os CT-e depois abatidos. A segunda é NF − apurado depois dos ajustes validados (82 CT-e Unilog). Positivo: a Unilog faturou mais. Nos totais, a diferença só conta os meses que já têm NF.</p>
         <div id="fte-nfUniDup" class="data-warn" style="display:none;margin-bottom:10px;"></div>
         <div class="tbl-wrap">
           <table><thead><tr id="fte-nfUniHead"></tr></thead><tbody id="fte-nfUniBody"></tbody><tfoot id="fte-nfUniFoot"></tfoot></table>
@@ -11377,7 +11387,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.2.22');
     });
   }
-  load('fretes.js', 'v=1.8.187', function () {
+  load('fretes.js', 'v=1.8.189', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.50', function () {
       load('total-brasil.js', 'v=1.0.4');
