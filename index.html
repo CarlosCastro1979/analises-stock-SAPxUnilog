@@ -635,7 +635,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.204 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.206 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2271,7 +2271,9 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.204 — Duplicados e TDE nos ajustes:</strong> os CT-e cobrados em duas quinzenas saem de «Não esperado» e entram em «Ajustes de cobrança». A TDE por cobrar também entra nessa lista, a favor da Unilog, e abate o valor do ajuste.
+        <strong>Atualização v1.8.206 — TDE na reentrega:</strong> se o CT-e de embarque já cobrou a TDE, essa taxa fica no esperado e não se discute no segundo CT-e. Se o embarque não trouxe a TDE e a reentrega a cobrou, a TDE fica na diferença quando a culpa é Unilog.
+        <br><strong>Atualização v1.8.205 — TDE cobrada com culpa Unilog:</strong> se a NF está com responsabilidade Unilog, a TDE que já foi cobrada fica na diferença. Não sai do «Não esperado», porque tem de ser devolvida se a reclamação se confirmar.
+        <br><strong>Atualização v1.8.204 — Duplicados e TDE nos ajustes:</strong> os CT-e cobrados em duas quinzenas saem de «Não esperado» e entram em «Ajustes de cobrança». A TDE por cobrar também entra nessa lista, a favor da Unilog, e abate o valor do ajuste.
         <br><strong>Atualização v1.8.203 — TDE uma vez, em qualquer CT-e:</strong> a TDE pode estar no primeiro CT-e ou noutro, e conta uma vez por NF. Se já está num CT-e, sai da diferença e a NF não entra em por cobrar. A metade da TDE na reentrega sai da diferença e não substitui a TDE de embarque.
         <br><strong>Atualização v1.8.201 — TDE por cobrar em cliente de TDE:</strong> a lista <strong>Valores por cobrar Unilog</strong> passa a incluir a NF de embarque cobrada sem TDE quando o cliente é de TDE, mesmo que o nome venha escrito de outra forma, a nota esteja em KO com o frete fechado, ou haja reentrega. A TDE pode estar no primeiro CT-e ou noutro, uma vez por NF. A metade da TDE na reentrega sai da diferença e não substitui a TDE de embarque. Perim, Itapoã e Nutri Mais entram como clientes de TDE.
         <br><strong>Atualização v1.8.200 — CT-e Unilog já aceites nos ajustes:</strong> 28 CT-e de reentrega e devolução que a Unilog validou como valor a devolver saem de «Unilog por validar» e entram em «Ajustes de cobrança». A lista passa a 110 CT-e (R$ 148.028,24 s/ imp. / R$ 166.792,38 c/ imp.). O crédito do boleto (R$ 4.804,84) e as anomalias SAP (R$ 217,46) mantêm-se. Total do abatimento: <strong>R$ 171.814,68</strong>.
@@ -11429,7 +11431,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.2.22');
     });
   }
-  load('fretes.js', 'v=1.8.204', function () {
+  load('fretes.js', 'v=1.8.206', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.57', function () {
       load('total-brasil.js', 'v=1.0.4');

@@ -5605,14 +5605,18 @@ function settleAceite(rec) {
   if (hits.length) rec.temDevolucao = true;
 
   const resp = effectiveRespForNf(rec.nf, rec);
+  // Culpa Unilog: a TDE cobrada fica na diferença, para a Unilog a devolver se a reclamação se confirmar.
+  // Na reentrega, se o CT-e de embarque já trouxe a TDE, essa taxa fica no esperado e não se discute no segundo CT-e.
+  const tdeJaNoEmbarque = nfReentregaTdeNoEmbarque(rec);
+  const tdeEsperado = (resp === 'Unilog' && !tdeJaNoEmbarque) ? 0 : tde;
   if (resp === 'Delta') {
     // NF só com o original + retornos Delta (ou só Delta) — todo o excedente é válido.
-    devDelta = Math.max(0, raw - min - tde);
+    devDelta = Math.max(0, raw - min - tdeEsperado);
     rec.devDelta = true;
   } else if (hits.length) {
     // NF mista: só o pago dos CT-e reconhecidos sai da diferença; o resto fica por validar.
     const hitPago = hits.reduce((s, c) => s + num(c.pago), 0);
-    devDelta = Math.max(0, Math.min(raw - min - tde, hitPago));
+    devDelta = Math.max(0, Math.min(raw - min - tdeEsperado, hitPago));
     rec.devDelta = devDelta > 0.005;
   } else {
     rec.devDelta = false;
@@ -5627,17 +5631,18 @@ function settleAceite(rec) {
   rec.custoOk = verdict === 'ok' ? 1 : 0;
   rec.custoKo = (verdict === 'ko' || verdict === 'parcial') ? 1 : 0;
   rec.verdictParcial = verdict === 'parcial' ? 1 : 0;
-  const remain = Math.max(0, raw - min - tde - devDelta);
+  const remain = Math.max(0, raw - min - tdeEsperado - devDelta);
   let manual = 0;
   if (rec.custoOk) manual = remain;
   else if (cteSum.complete) manual = Math.min(remain, Math.max(0, cteSum.validadoPago - base));
   rec.aceiteMin = min;
-  rec.aceiteTde = tde;
+  rec.aceiteTde = tdeEsperado;
+  rec.tdeCobrada = tde;
   rec.aceiteDevDelta = devDelta;
   rec.aceiteManual = manual;
   rec.aceiteDesconto = 0;
-  // Mínimo e TDE fazem parte do esperado. O válido da linha é só o que ficou aceite além disso.
-  rec.esperado = base + min + tde;
+  // Mínimo e TDE fazem parte do esperado, excepto quando a culpa é Unilog: aí a TDE cobrada fica a devolver.
+  rec.esperado = base + min + tdeEsperado;
   rec.aceite = devDelta + manual;
   // OK / Delta fica em adicionais válidos (assumido). Culpa Unilog e o que
   // ainda ninguém assumiu ficam no não esperado até a Unilog validar a NF ou
@@ -5646,7 +5651,7 @@ function settleAceite(rec) {
   rec.ajusteDevolvido = 0;
   rec.ajusteDevOficial = false;
   const refund = Math.max(0, remain - manual);
-  rec.diff = raw - min - tde - rec.aceite;
+  rec.diff = raw - min - tdeEsperado - rec.aceite;
   const deltaNote = ' Responsabilidade Delta — o excedente conta como custo válido, fora da diferença.';
   const okMark = ' Validado manualmente — ';
   const koMark = ' KO — a reclamar Unilog';
@@ -6193,6 +6198,18 @@ function reentregaCtesOf(x) {
 
 function nfIsReentrega(x) {
   return reentregaCtesOf(x).length > 0;
+}
+
+/** Reentrega em que o CT-e de embarque já cobrou a TDE inteira. */
+function nfReentregaTdeNoEmbarque(x) {
+  if (!x || !nfIsReentrega(x)) return false;
+  const billed = billedCtesOf(x).filter(c => num(c.pago) > 0);
+  const split = splitCtesReentrega(billed, x.valorNF ?? x.valorUnilog, x);
+  const embarque = split && split.base ? split.base : billed[0];
+  if (!embarque) return false;
+  const base = num(x.esperadoBase != null ? x.esperadoBase : x.esperado);
+  const hit = cteTdeParte(embarque.pago, base, x);
+  return !!(hit && !hit.half);
 }
 
 /** Adicional válido: só devolução ou reentrega com custo aceite. Mínimo e TDE ficam no esperado. */
