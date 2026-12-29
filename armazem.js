@@ -1,5 +1,5 @@
-// armazem.js v1.0.54 — Nome do serviço editável no lançamento; Resumo mostra o texto escrito
-const ARMAZEM_JS_VERSION = '1.0.54';
+// armazem.js v1.0.55 — Etiquetagem EAN e etiquetagem por unidade são o mesmo serviço no Resumo
+const ARMAZEM_JS_VERSION = '1.0.55';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -60,11 +60,15 @@ const ARM_NORM_HORA_EXTRA = 'HORA EXTRA';
 /** Nome canónico — [8], [8.2], acento e plain são o mesmo serviço. */
 const ARM_NORM_READEQUACAO = 'READEQUACAO DE PRODUTOS - POR UNIDADE';
 
+/** Nome canónico — ETIQUETAGEM EAN e ETIQUETAGEM POR UNIDADE são o mesmo serviço. */
+const ARM_NORM_ETIQUETAGEM = 'ETIQUETAGEM POR UNIDADE';
+
 const ARM_SERVICO_DISPLAY_LABELS = {
   [ARM_NORM_PALLET_POS]: 'Armazenagem por posição pallet (Área técnica)',
   [ARM_NORM_PALLET_INSUMOS]: 'Armazenagem por posição pallet (Insumos)',
   [ARM_NORM_HORA_EXTRA]: 'Hora extra',
-  [ARM_NORM_READEQUACAO]: 'Readequação de produtos - Por unidade'
+  [ARM_NORM_READEQUACAO]: 'Readequação de produtos - Por unidade',
+  [ARM_NORM_ETIQUETAGEM]: 'Etiquetagem por unidade'
 };
 
 /** Chaves legadas de overrides de catálogo → normName actual. */
@@ -80,7 +84,10 @@ const ARM_NORM_ALIASES = {
   '2A A 6A DE 22HS AS 07HS E AOS SABADOS - H.E': ARM_NORM_HORA_EXTRA,
   'READEQUACAO DE PRODUTOS - POR UNIDADE': ARM_NORM_READEQUACAO,
   '[8] READEQUACAO DE PRODUTOS - POR UNIDADE': ARM_NORM_READEQUACAO,
-  '[8.2] READEQUACAO DE PRODUTOS - POR UNIDADE': ARM_NORM_READEQUACAO
+  '[8.2] READEQUACAO DE PRODUTOS - POR UNIDADE': ARM_NORM_READEQUACAO,
+  'ETIQUETAGEM POR UNIDADE': ARM_NORM_ETIQUETAGEM,
+  'ETIQUETAGEM EAN - POR UNIDADE': ARM_NORM_ETIQUETAGEM,
+  '[8.1] ETIQUETAGEM EAN - POR UNIDADE': ARM_NORM_ETIQUETAGEM
 };
 
 /** Catálogo essencial do dropdown (variantes obscuras via «+ novo serviço»). */
@@ -90,7 +97,7 @@ const ARM_DEFAULT_SERVICOS = [
   ARM_NORM_PALLET_INSUMOS,
   'ARMAZENAGEM EXCEDENTE',
   ARM_NORM_HORA_EXTRA,
-  'ETIQUETAGEM POR UNIDADE',
+  ARM_NORM_ETIQUETAGEM,
   ARM_NORM_READEQUACAO,
   'DESCARGA DE VEICULO',
   'CONFERENCIA DE MERCADORIA'
@@ -305,9 +312,10 @@ function normalizeServicoName(raw) {
     return ARM_NORM_PALLET_POS;
   }
   if (/READEQUA/.test(u)) return ARM_NORM_READEQUACAO;
+  if (/ETIQUETAGEM/.test(u)) return ARM_NORM_ETIQUETAGEM;
   if (/IMPOSTO|PIS|COFINS|ISS/.test(u)) return 'IMPOSTOS SERVICOS';
 
-  // ETIQUETAGEM, DECARGA and other lines: keep distinct names (no cross-type merging).
+  // DECARGA and other lines: keep distinct names (no cross-type merging).
   return u;
 }
 
@@ -1492,12 +1500,30 @@ function armDedupePackMonths(pack) {
   return pack;
 }
 
+function armRemapAdicValidKeys(pack) {
+  const src = pack?.adicValid;
+  if (!src || typeof src !== 'object') return pack;
+  const out = {};
+  Object.keys(src).forEach(k => {
+    const i = String(k).indexOf('|');
+    if (i < 0) {
+      if (!out[k]) out[k] = src[k];
+      return;
+    }
+    const nk = k.slice(0, i) + '|' + normalizeServicoName(k.slice(i + 1));
+    if (!out[nk]) out[nk] = src[k];
+  });
+  pack.adicValid = out;
+  return pack;
+}
+
 function armNormalizePackMonths(pack) {
   if (!pack?.months?.length) return pack;
   pack.months.forEach(m => {
     armNormalizeMonth(m);
     armRecalcMonthTotals(m);
   });
+  armRemapAdicValidKeys(pack);
   return armDedupePackMonths(pack);
 }
 
