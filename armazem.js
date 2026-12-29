@@ -1,5 +1,5 @@
-// armazem.js v1.0.52 — Q-BRASIL Jan–Abr numa NF de armazenagem (Abril)
-const ARMAZEM_JS_VERSION = '1.0.52';
+// armazem.js v1.0.54 — Nome do serviço editável no lançamento; Resumo mostra o texto escrito
+const ARMAZEM_JS_VERSION = '1.0.54';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -316,6 +316,43 @@ function armServicoDisplayLabel(normOrRaw) {
   return ARM_SERVICO_DISPLAY_LABELS[norm] || norm;
 }
 
+/** True when the stored name is the text the user wants to see (lowercase, accents, mixed case). */
+function armIsUserFacingServicoName(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  return /[a-záéíóúâêôãõàèìòùäëïöüç]/.test(s);
+}
+
+/** Name shown in Lançamento, Resumo and Excel — the typed text when there is one. */
+function armServicoVisibleName(sOrName) {
+  if (sOrName && typeof sOrName === 'object') {
+    const raw = String(sOrName.rawName || '').trim();
+    if (armIsUserFacingServicoName(raw)) return raw;
+    return armServicoDisplayLabel(sOrName.normName || raw);
+  }
+  const raw = String(sOrName || '').trim();
+  if (armIsUserFacingServicoName(raw)) return raw;
+  return armServicoDisplayLabel(raw);
+}
+
+function armRememberCustomService(rawName) {
+  const name = String(rawName || '').trim();
+  if (!name) return;
+  armEnsurePack();
+  if (!armPack.customServices) armPack.customServices = [];
+  const visible = armServicoVisibleName(name);
+  const norm = normalizeServicoName(name);
+  if (ARM_DEFAULT_SERVICOS.some(n => normalizeServicoName(n) === norm) && !armIsUserFacingServicoName(name)) return;
+  if (ARM_DEFAULT_SERVICOS.some(n => armServicoVisibleName(n) === visible)) return;
+  const exists = armPack.customServices.some(n =>
+    normalizeServicoName(n) === norm || armServicoVisibleName(n) === visible
+  );
+  if (!exists) {
+    armPack.customServices.push(visible);
+    armPack.customServices.sort((a, b) => a.localeCompare(b, 'pt'));
+  }
+}
+
 function armCatalogOverrideKey(norm) {
   return ARM_NORM_ALIASES[norm] || norm;
 }
@@ -355,7 +392,7 @@ function armFmtResumoUnit(v, isNf, unitVaries) {
 
 function armResumoRowHtml(s, opts) {
   const isNf = !!s.isNf;
-  const nome = armServicoDisplayLabel(s.normName || s.rawName);
+  const nome = armServicoVisibleName(s);
   return `<tr>
     <td>${armEsc(nome)}</td>
     <td class="right">${armFmtResumoQty(s.qtde, isNf)}</td>
@@ -373,7 +410,7 @@ function aggregateResumoByNorm(months) {
       if (!map[norm]) {
         map[norm] = {
           normName: norm, qtde: 0, valor: 0, unitWeighted: 0, unitQty: 0,
-          unitValues: new Set(), isNf: false, rawVariants: new Set()
+          unitValues: new Set(), isNf: false, rawVariants: new Set(), visibleVotes: {}
         };
       }
       const row = map[norm];
@@ -388,6 +425,8 @@ function aggregateResumoByNorm(months) {
       }
       if (s.isNf) row.isNf = true;
       if (s.rawName) row.rawVariants.add(s.rawName);
+      const vis = armServicoVisibleName(s);
+      row.visibleVotes[vis] = (row.visibleVotes[vis] || 0) + 1;
     });
   });
   return Object.values(map).map(r => {
@@ -395,9 +434,11 @@ function aggregateResumoByNorm(months) {
     let valorUnit = null;
     if (r.isNf) valorUnit = armNfRate();
     else if (!unitVaries && r.unitQty) valorUnit = r.unitWeighted / r.unitQty;
+    const visible = Object.entries(r.visibleVotes).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt'))[0];
+    const rawName = visible ? visible[0] : armServicoDisplayLabel(r.normName);
     return {
       normName: r.normName,
-      rawName: r.normName,
+      rawName,
       qtde: r.qtde,
       valor: r.valor,
       valorUnit,
@@ -405,7 +446,7 @@ function aggregateResumoByNorm(months) {
       isNf: r.isNf,
       rawVariants: [...r.rawVariants]
     };
-  }).sort((a, b) => a.normName.localeCompare(b.normName, 'pt'));
+  }).sort((a, b) => armServicoVisibleName(a).localeCompare(armServicoVisibleName(b), 'pt'));
 }
 
 function resumoTableHtml(rows, opts) {
@@ -493,6 +534,9 @@ function armGetServiceCatalog() {
   (armPack?.customServices || []).forEach(n => {
     const norm = normalizeServicoName(n);
     if (norm) set.add(norm);
+  });
+  armCollectServicosFromPack().forEach(n => {
+    if (n) set.add(n);
   });
   return [...set].sort((a, b) => a.localeCompare(b, 'pt'));
 }
@@ -639,13 +683,17 @@ function armInitLancamentoSelectors() {
   if (!anoSel._armChangeBound) {
     anoSel._armChangeBound = true;
     anoSel.addEventListener('change', () => {
+      armFlushLancamentoDraftToPack();
       armRefreshLancamentoMonthOptions();
       armLoadLancamentoDraft();
     });
   }
   if (mesSel && !mesSel._armChangeBound) {
     mesSel._armChangeBound = true;
-    mesSel.addEventListener('change', () => armLoadLancamentoDraft());
+    mesSel.addEventListener('change', () => {
+      armFlushLancamentoDraftToPack();
+      armLoadLancamentoDraft();
+    });
   }
   armRefreshLancamentoMonthOptions();
 }
@@ -722,16 +770,18 @@ function armLoadLancamentoDraft() {
   renderArmNfUploadTable();
 }
 
-function armServiceSelectOptions(selected) {
-  const cat = armGetServiceCatalog();
-  const selNorm = normalizeServicoName(selected);
-  let html = cat.map(name =>
-    `<option value="${armEsc(name)}" ${normalizeServicoName(name) === selNorm ? 'selected' : ''}>${armEsc(armServicoDisplayLabel(name))}</option>`
-  ).join('');
-  if (selected && selNorm && !cat.some(n => normalizeServicoName(n) === selNorm)) {
-    html += `<option value="${armEsc(selected)}" selected>${armEsc(armServicoDisplayLabel(selected))}</option>`;
-  }
-  return html;
+function armServiceCatalogVisibleNames() {
+  const names = new Set();
+  armGetServiceCatalog().forEach(n => names.add(armServicoVisibleName(n)));
+  (armPack?.months || []).forEach(m => (m.servicos || []).forEach(s => {
+    const vis = armServicoVisibleName(s);
+    if (vis) names.add(vis);
+  }));
+  return [...names].sort((a, b) => a.localeCompare(b, 'pt'));
+}
+
+function armServiceDatalistHtml() {
+  return armServiceCatalogVisibleNames().map(name => `<option value="${armEsc(name)}"></option>`).join('');
 }
 
 function armLancamentoRowHtml(s, idx) {
@@ -741,7 +791,7 @@ function armLancamentoRowHtml(s, idx) {
   const unitReadonly = isNf ? 'readonly tabindex="-1"' : '';
   const mesKey = armLancamentoDraft?.mesKey || '';
   return `<tr class="arm-entry-row" data-idx="${idx}">
-    <td><select data-field="servico" onchange="armLancamentoServicoChange(${idx})">${armServiceSelectOptions(s.rawName || s.normName)}</select></td>
+    <td><input type="text" data-field="servico" list="arm-lancSvcList" value="${armEsc(armServicoVisibleName(s))}" oninput="armLancamentoRowPreview(${idx})" onchange="armLancamentoServicoChange(${idx})" onblur="armLancamentoRowCommit(${idx})"></td>
     <td class="right"><input type="text" data-field="qtde" value="${armEsc(qtyVal)}" oninput="armLancamentoRowPreview(${idx})" onblur="armLancamentoRowCommit(${idx})" style="text-align:right;"></td>
     <td class="right"><input type="text" data-field="unit" value="${armEsc(unitVal)}" ${unitReadonly} oninput="armLancamentoRowPreview(${idx})" onblur="armLancamentoRowCommit(${idx})" style="text-align:right;"></td>
     <td class="right arm-val-calc">${armFmtMoney(s.valor || 0)}</td>
@@ -755,6 +805,13 @@ function renderArmLancamentoForm() {
   const body = $arm('lancEntryBody');
   if (!body || !draft) return;
   body.innerHTML = (draft.servicos || []).map((s, i) => armLancamentoRowHtml(s, i)).join('');
+  let dl = document.getElementById('arm-lancSvcList');
+  if (!dl) {
+    dl = document.createElement('datalist');
+    dl.id = 'arm-lancSvcList';
+    (($arm('lancEntryTbl') && $arm('lancEntryTbl').parentElement) || body).appendChild(dl);
+  }
+  dl.innerHTML = armServiceDatalistHtml();
   const imp = $arm('lancImpostos');
   if (imp && document.activeElement !== imp) {
     imp.value = draft.impostos ? fmtArmNum(draft.impostos, 2) : '';
@@ -812,12 +869,36 @@ function armRefreshLancamentoSummary() {
 function armLancamentoRowValues(idx) {
   const row = document.querySelector(`#arm-lancEntryBody tr[data-idx="${idx}"]`);
   if (!row) return null;
+  const typed = String(row.querySelector('[data-field=servico]')?.value || '').trim();
+  const prev = armLancamentoDraft?.servicos?.[idx];
+  const rawName = (prev && typed === armServicoVisibleName(prev)) ? (prev.rawName || typed) : typed;
   return {
     row,
-    rawName: row.querySelector('[data-field=servico]')?.value || '',
+    rawName,
+    typed,
     qtde: row.querySelector('[data-field=qtde]')?.value,
     unit: row.querySelector('[data-field=unit]')?.value
   };
+}
+
+/** Keep stored qty/unit when the inputs still show the same rounded values — avoids rewriting 49,4495… as 49,45. */
+function armLancamentoServicoFromRow(idx, vals) {
+  const prev = armLancamentoDraft?.servicos?.[idx];
+  const built = armBuildServicoFromEntry(vals.rawName, vals.qtde, vals.unit);
+  if (!prev) return built;
+  const qShown = fmtArmNum(prev.qtde, 2);
+  const uShown = prev.isNf ? fmtArmPct(armNfRate() * 100) : fmtArmNum(prev.valorUnit, 2);
+  const qSame = String(vals.qtde ?? '').trim() === qShown;
+  const uSame = prev.isNf || String(vals.unit ?? '').trim() === uShown;
+  if (qSame && uSame) {
+    return {
+      ...built,
+      qtde: prev.qtde,
+      valorUnit: prev.isNf ? built.valorUnit : prev.valorUnit,
+      valor: prev.isNf ? built.valor : prev.valor
+    };
+  }
+  return built;
 }
 
 /** Live preview while typing — updates draft + valor cell, never re-renders inputs. */
@@ -825,7 +906,7 @@ function armLancamentoRowPreview(idx) {
   if (!armLancamentoDraft?.servicos?.[idx]) return;
   const vals = armLancamentoRowValues(idx);
   if (!vals) return;
-  armLancamentoDraft.servicos[idx] = armBuildServicoFromEntry(vals.rawName, vals.qtde, vals.unit);
+  armLancamentoDraft.servicos[idx] = armLancamentoServicoFromRow(idx, vals);
   const s = armLancamentoDraft.servicos[idx];
   const valCell = vals.row.querySelector('.arm-val-calc');
   if (valCell) valCell.textContent = armFmtMoney(s.valor || 0);
@@ -841,8 +922,11 @@ function armLancamentoRowCommit(idx) {
   const vals = armLancamentoRowValues(idx);
   if (!vals) return;
   clearTimeout(armLancamentoSummaryTimer);
-  armLancamentoDraft.servicos[idx] = armBuildServicoFromEntry(vals.rawName, vals.qtde, vals.unit);
+  armLancamentoDraft.servicos[idx] = armLancamentoServicoFromRow(idx, vals);
   const s = armLancamentoDraft.servicos[idx];
+  if (vals.typed && armIsUserFacingServicoName(vals.typed)) armRememberCustomService(vals.typed);
+  const svcInp = vals.row.querySelector('[data-field=servico]');
+  if (svcInp && document.activeElement !== svcInp) svcInp.value = armServicoVisibleName(s);
   const qtInp = vals.row.querySelector('[data-field=qtde]');
   const unitInp = vals.row.querySelector('[data-field=unit]');
   if (qtInp) qtInp.value = fmtArmNum(s.qtde, 2);
@@ -919,7 +1003,8 @@ function armLancamentoCommitAllRows() {
   draft.servicos.forEach((_, idx) => {
     const vals = armLancamentoRowValues(idx);
     if (!vals) return;
-    draft.servicos[idx] = armBuildServicoFromEntry(vals.rawName, vals.qtde, vals.unit);
+    draft.servicos[idx] = armLancamentoServicoFromRow(idx, vals);
+    if (vals.typed && armIsUserFacingServicoName(vals.typed)) armRememberCustomService(vals.typed);
   });
 }
 
@@ -931,28 +1016,57 @@ function armScheduleLancamentoAutosave() {
   }, 1200);
 }
 
-/** Company switch / hide: write pending edits to the company the pack still belongs to (selector may already have changed). */
-function armFlushPendingAutosave() {
-  armFlushAdicValidAutosave();
-  armFlushCtrlNf();
-  armFlushContractAutosave();
-  armFlushVendasInputs();
+function armLancamentoMonthFingerprint(month) {
+  if (!month) return '';
+  return JSON.stringify({
+    impostos: armNum(month.impostos),
+    impostosManual: !!month.impostosManual,
+    servicos: (month.servicos || []).map(s => [
+      s.normName || '',
+      s.rawName || '',
+      armNum(s.qtde),
+      armNum(s.valorUnit),
+      armNum(s.valor)
+    ])
+  });
+}
+
+/**
+ * Commit the current Lançamento draft into the in-memory pack and persist.
+ * Must run before the draft is replaced (month change, tab change, reload).
+ */
+function armFlushLancamentoDraftToPack() {
   clearTimeout(armLancamentoAutosaveTimer);
   armLancamentoAutosaveTimer = null;
   const co = armLancamentoDraft?.company;
-  if (!co || !armPack || armPackCompany !== co || armPackLoadedCo !== co) return;
+  if (!co || !armLancamentoDraft?.mesKey) return false;
+  if (!armPack || armPackCompany !== co || armPackLoadedCo !== co) return false;
   armLancamentoCommitAllRows();
   const draft = armLancamentoDraft;
   const impInp = $arm('lancImpostos');
   if (draft.impostosManual) draft.impostos = armNum(impInp?.value);
   const pack = armPack;
   const month = armBuildMonthFromDraft(draft, armNfUploadRows, pack);
-  if (!month) return;
+  if (!month) return false;
+  const prev = (pack.months || []).find(m => m.mesKey === month.mesKey);
+  if (prev && armLancamentoMonthFingerprint(prev) === armLancamentoMonthFingerprint(month)) {
+    return false;
+  }
   armPutMonthInPack(pack, month);
-  console.log('[armazem] flush autosave', co, month.mesKey);
+  console.log('[armazem] flush lançamento', co, month.mesKey);
   persistArmPack(pack, { company: co, skipIfUnchanged: true })
     .then(ok => { if (ok && typeof showSaveIndicator === 'function') showSaveIndicator(); })
-    .catch(e => console.warn('[armazem] flush autosave', co, e));
+    .catch(e => console.warn('[armazem] flush lançamento', co, e));
+  return true;
+}
+
+/** Company switch / hide: write pending edits to the company the pack still belongs to (selector may already have changed). */
+function armFlushPendingAutosave() {
+  armFlushAdicValidAutosave();
+  armFlushCtrlNf();
+  armFlushContractAutosave();
+  armFlushVendasInputs();
+  armFlushLancamentoDraftToPack();
 }
 
 /** Month record from the Lançamento draft (null when there is nothing to save). */
@@ -1061,6 +1175,7 @@ async function armSaveLancamento(opts = {}) {
     if (armCompany() !== co) return;
     updateArmFileZone();
     armRefreshLancamentoMonthOptions();
+    armRefreshDerivedTabsAfterLancamento();
     if (silent) {
       const note = $arm('lancSaveNote');
       if (note && saved) note.textContent = `Guardado automaticamente — ${armMesLabel(month)}`;
@@ -2685,7 +2800,18 @@ function armEnsureTableCols(table, nCols) {
   while (cg.children.length > nCols) cg.removeChild(cg.lastChild);
 }
 
+function armRefreshDerivedTabsAfterLancamento() {
+  if (armActiveTab === 'mensal') renderArmMensal();
+  else if (armActiveTab === 'resumo') renderArmAcumulado().catch(e => console.warn('[armazem] resumo', e));
+  else if (armActiveTab === 'nf') renderArmNf();
+  else if (armActiveTab === 'adicionais') renderArmAdicionais();
+  else if (armActiveTab === 'catalogo') renderArmCatalogo();
+}
+
 function switchArmTab(tab) {
+  if (armActiveTab === 'lancamento' && tab !== 'lancamento') {
+    armFlushLancamentoDraftToPack();
+  }
   armActiveTab = tab;
   document.querySelectorAll('#page-armazem .arm-tab').forEach(t => {
     t.classList.toggle('active', t.dataset.tab === tab);
@@ -4012,7 +4138,7 @@ function exportResumoSheetRows(rows, title) {
   (rows || []).forEach(s => {
     const unit = s.isNf ? armNfRate() : (s.unitVaries ? null : armXlAmt(s.valorUnit));
     aoa.push([
-      armServicoDisplayLabel(s.normName || s.rawName),
+      armServicoVisibleName(s),
       armXlAmt(s.qtde),
       unit,
       armXlAmt(s.valor)
@@ -4838,7 +4964,10 @@ function initArmazem() {
   });
   window.addEventListener('pagehide', () => { armFlushPendingAutosave(); });
 
-  $arm('lancLoadBtn')?.addEventListener('click', () => armLoadLancamentoDraft());
+  $arm('lancLoadBtn')?.addEventListener('click', () => {
+    armFlushLancamentoDraftToPack();
+    armLoadLancamentoDraft();
+  });
   $arm('lancAddRowBtn')?.addEventListener('click', () => armLancamentoAddRow());
   $arm('lancAddCustomBtn')?.addEventListener('click', () => armLancamentoAddCustomService());
   $arm('lancSaveBtn')?.addEventListener('click', () => armSaveLancamento());
