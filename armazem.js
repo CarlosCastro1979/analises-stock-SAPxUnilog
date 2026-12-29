@@ -1,5 +1,5 @@
-// armazem.js v1.0.55 — Etiquetagem EAN e etiquetagem por unidade são o mesmo serviço no Resumo
-const ARMAZEM_JS_VERSION = '1.0.55';
+// armazem.js v1.0.56 — Lançamento: serviço da linha é lista dos nomes existentes
+const ARMAZEM_JS_VERSION = '1.0.56';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -779,17 +779,34 @@ function armLoadLancamentoDraft() {
 }
 
 function armServiceCatalogVisibleNames() {
-  const names = new Set();
-  armGetServiceCatalog().forEach(n => names.add(armServicoVisibleName(n)));
-  (armPack?.months || []).forEach(m => (m.servicos || []).forEach(s => {
-    const vis = armServicoVisibleName(s);
-    if (vis) names.add(vis);
-  }));
-  return [...names].sort((a, b) => a.localeCompare(b, 'pt'));
+  const byNorm = new Map();
+  const consider = (rawOrSvc) => {
+    const raw = rawOrSvc && typeof rawOrSvc === 'object'
+      ? (rawOrSvc.rawName || rawOrSvc.normName)
+      : rawOrSvc;
+    const norm = normalizeServicoName(raw);
+    if (!norm || /^IMPOSTO/i.test(norm)) return;
+    const vis = ARM_SERVICO_DISPLAY_LABELS[norm] || armServicoVisibleName(rawOrSvc);
+    if (!vis) return;
+    if (!byNorm.has(norm) || ARM_SERVICO_DISPLAY_LABELS[norm]) byNorm.set(norm, vis);
+  };
+  armGetServiceCatalog().forEach(consider);
+  (armPack?.months || []).forEach(m => (m.servicos || []).forEach(consider));
+  (armLancamentoDraft?.servicos || []).forEach(consider);
+  return [...byNorm.values()].sort((a, b) => a.localeCompare(b, 'pt'));
 }
 
-function armServiceDatalistHtml() {
-  return armServiceCatalogVisibleNames().map(name => `<option value="${armEsc(name)}"></option>`).join('');
+function armServiceSelectHtml(selectedVisible) {
+  const selectedNorm = normalizeServicoName(selectedVisible);
+  const names = armServiceCatalogVisibleNames();
+  if (selectedVisible && selectedNorm && !names.some(n => normalizeServicoName(n) === selectedNorm)) {
+    names.push(selectedVisible);
+    names.sort((a, b) => a.localeCompare(b, 'pt'));
+  }
+  return names.map(name => {
+    const sel = normalizeServicoName(name) === selectedNorm ? ' selected' : '';
+    return `<option value="${armEsc(name)}"${sel}>${armEsc(name)}</option>`;
+  }).join('');
 }
 
 function armLancamentoRowHtml(s, idx) {
@@ -799,7 +816,7 @@ function armLancamentoRowHtml(s, idx) {
   const unitReadonly = isNf ? 'readonly tabindex="-1"' : '';
   const mesKey = armLancamentoDraft?.mesKey || '';
   return `<tr class="arm-entry-row" data-idx="${idx}">
-    <td><input type="text" data-field="servico" list="arm-lancSvcList" value="${armEsc(armServicoVisibleName(s))}" oninput="armLancamentoRowPreview(${idx})" onchange="armLancamentoServicoChange(${idx})" onblur="armLancamentoRowCommit(${idx})"></td>
+    <td><select data-field="servico" onchange="armLancamentoServicoChange(${idx})">${armServiceSelectHtml(armServicoVisibleName(s))}</select></td>
     <td class="right"><input type="text" data-field="qtde" value="${armEsc(qtyVal)}" oninput="armLancamentoRowPreview(${idx})" onblur="armLancamentoRowCommit(${idx})" style="text-align:right;"></td>
     <td class="right"><input type="text" data-field="unit" value="${armEsc(unitVal)}" ${unitReadonly} oninput="armLancamentoRowPreview(${idx})" onblur="armLancamentoRowCommit(${idx})" style="text-align:right;"></td>
     <td class="right arm-val-calc">${armFmtMoney(s.valor || 0)}</td>
@@ -813,13 +830,8 @@ function renderArmLancamentoForm() {
   const body = $arm('lancEntryBody');
   if (!body || !draft) return;
   body.innerHTML = (draft.servicos || []).map((s, i) => armLancamentoRowHtml(s, i)).join('');
-  let dl = document.getElementById('arm-lancSvcList');
-  if (!dl) {
-    dl = document.createElement('datalist');
-    dl.id = 'arm-lancSvcList';
-    (($arm('lancEntryTbl') && $arm('lancEntryTbl').parentElement) || body).appendChild(dl);
-  }
-  dl.innerHTML = armServiceDatalistHtml();
+  const oldDl = document.getElementById('arm-lancSvcList');
+  if (oldDl) oldDl.remove();
   const imp = $arm('lancImpostos');
   if (imp && document.activeElement !== imp) {
     imp.value = draft.impostos ? fmtArmNum(draft.impostos, 2) : '';
@@ -934,7 +946,12 @@ function armLancamentoRowCommit(idx) {
   const s = armLancamentoDraft.servicos[idx];
   if (vals.typed && armIsUserFacingServicoName(vals.typed)) armRememberCustomService(vals.typed);
   const svcInp = vals.row.querySelector('[data-field=servico]');
-  if (svcInp && document.activeElement !== svcInp) svcInp.value = armServicoVisibleName(s);
+  if (svcInp && document.activeElement !== svcInp) {
+    const want = armServicoVisibleName(s);
+    const wantNorm = normalizeServicoName(s.rawName || s.normName || want);
+    const opt = [...svcInp.options || []].find(o => normalizeServicoName(o.value) === wantNorm);
+    svcInp.value = opt ? opt.value : want;
+  }
   const qtInp = vals.row.querySelector('[data-field=qtde]');
   const unitInp = vals.row.querySelector('[data-field=unit]');
   if (qtInp) qtInp.value = fmtArmNum(s.qtde, 2);
