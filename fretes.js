@@ -5112,9 +5112,26 @@ function ctePagoIsReentrega(pago, valorNF) {
   return Math.abs(net - CTE_REENT_PCT) <= CTE_REENT_TOL;
 }
 
+/** TDE no valor de um CT-e: inteira no frete, só a taxa, ou metade na reentrega. */
+function cteTdeParte(pago, esperado, when) {
+  const p = num(pago);
+  const base = num(esperado);
+  if (!(p > 0)) return null;
+  for (const t of fteTdeValores(when)) {
+    const g = t * CTE_TAX_GROSSUP;
+    if (base > 1 && Math.abs(p - (base + g)) <= Math.max(1, (base + g) * 0.015)) return { gross: Math.max(0, p - base), half: false, alone: false };
+    if (Math.abs(p - g) <= 1) return { gross: g, half: false, alone: true };
+    const half = base / 2 + g / 2;
+    if (base > 1 && Math.abs(p - half) <= 1 && Math.abs(p - half) + 0.5 < Math.abs(p - base) && Math.abs(p - half) + 0.5 < Math.abs(p - base / 2)) {
+      return { gross: g / 2, half: true, alone: false };
+    }
+  }
+  return null;
+}
+
 /**
- * Primeiro CT-e = 6% + impostos, com a TDE no máximo uma vez.
- * Reentrega = outro CT-e a 3% da NF, ou metade do primeiro.
+ * CT-e base = 6% + impostos, com a TDE no máximo uma vez na NF.
+ * A TDE pode estar no primeiro CT-e ou noutro. Reentrega = 3%, metade, ou metade + metade da TDE.
  */
 function splitCtesReentrega(ctes, valorNF, when) {
   const billed = (ctes || []).filter(c => c && num(c.pago) > 0 && !c.cobrancaExcluir);
@@ -5130,6 +5147,7 @@ function splitCtesReentrega(ctes, valorNF, when) {
     || ctePagoIsReentrega(c.pago, v)
     || near(c.pago, num(base.pago) / 2)
     || near(c.pago, esperado / 2)
+    || !!(cteTdeParte(c.pago, esperado, when) || {}).half
   ));
   let best = null;
   billed.forEach(c => {
@@ -5151,9 +5169,31 @@ function splitCtesReentrega(ctes, valorNF, when) {
     }
   });
   if (best) return best;
-  const reent = billed.filter(c => ctePagoIsReentrega(c.pago, v) || tipoRe(c));
+  const reent = billed.filter(c => ctePagoIsReentrega(c.pago, v) || tipoRe(c) || !!(cteTdeParte(c.pago, esperado, when) || {}).half);
   if (!reent.length) return null;
   return { base: null, reent, tdeUmaVez: false, tdeNoBase: 0 };
+}
+
+/** TDE cobrada uma vez na NF, em qualquer CT-e faturado. */
+function nfTdeCobrada(ctes, esperado, when) {
+  const billed = (ctes || []).filter(c => c && num(c.pago) > 0 && !c.cobrancaExcluir && !c.devolucao);
+  let full = 0;
+  let half = 0;
+  const base = num(esperado);
+  const ehFrete = c => {
+    const p = num(c.pago);
+    return base > 1 && (Math.abs(p - base) <= Math.max(1, base * 0.015) || Math.abs(p - base / 2) <= Math.max(1, (base / 2) * 0.015));
+  };
+  billed.forEach(c => {
+    const hit = cteTdeParte(c.pago, esperado, when);
+    if (!hit) return;
+    if (hit.alone && (ehFrete(c) || !billed.some(o => o !== c && ehFrete(o)))) return;
+    if (hit.half) half += hit.gross;
+    else if (!(full > 0)) full = hit.gross;
+  });
+  if (full > 0) return { gross: full, full: true };
+  if (half > 0) return { gross: half, full: false };
+  return { gross: 0, full: false };
 }
 
 function fmtPp(v) { return (v * 100).toFixed(2) + ' p.p.'; }
@@ -5460,6 +5500,8 @@ function buildNfRecord(g) {
       motivo = `${nCte} CT-e sem devolução. Total ${fmtMoney(pago)} (${fmtPct(pct)} da NF) — desvio ${fmtMoney(pago - esperadoBase)}. Cada CT-e precisa de validação individual${pendente ? ` (${pendente} pendentes)` : ''}.${tdeNote}`;
     }
     if (splitRe && splitRe.tdeUmaVez) tde = true;
+    const tdeCte = nfTdeCobrada(billedCtes, esperadoBase, when);
+    if (tdeCte.gross > 0) tde = true;
   }
 
   const qzDupCtes = ctes.filter(c => c.qzAlsoIn?.length && !c.cobrancaExcluir);
@@ -5488,7 +5530,7 @@ function buildNfRecord(g) {
   const reentLines = splitRe ? splitRe.reent : [];
   if (reentLines.length && billedCtes.filter(c => num(c.pago) > 0).length >= 2) {
     const reentPago = reentLines.reduce((s, c) => s + num(c.pago), 0);
-    const tdeNota = splitRe && splitRe.tdeUmaVez ? ` TDE ${fmtMoney(splitRe.tdeNoBase)} só no primeiro CT-e.` : '';
+    const tdeNota = splitRe && splitRe.tdeUmaVez ? ` TDE ${fmtMoney(splitRe.tdeNoBase)} uma vez na NF.` : '';
     motivo += ` 🔁 Reentrega: ${reentLines.length} CT-e (${fmtMoney(reentPago)}).${tdeNota}`;
   }
 
@@ -5504,8 +5546,12 @@ function buildNfRecord(g) {
     sapFound: false, sapMissing: false, sapAnomalyType: '', sapAnomalyReason: '',
     sapValorMismatch: false,
     nCte, pago, esperado, diff, pct, status, motivo, ctes, tde, uf,
-    tdeUmaVez: !!(splitRe && splitRe.tdeUmaVez),
-    tdeNoBase: splitRe ? num(splitRe.tdeNoBase) : 0,
+    tdeUmaVez: !!(splitRe && splitRe.tdeUmaVez) || nfTdeCobrada(billedCtes, esperadoBase, when).gross > 0,
+    tdeNoBase: (() => {
+      const hit = nfTdeCobrada(billedCtes, esperadoBase, when);
+      if (hit.gross > 0) return hit.gross;
+      return splitRe ? num(splitRe.tdeNoBase) : 0;
+    })(),
     freteMin, freteMinExtra, freteMinUf, freteMinBase,
     temDevolucao, dtNF: g.dtNF,
     dtNFQz: g.dtNFQz || g.dtNF || null,
@@ -6199,6 +6245,44 @@ function nfClienteKey(x) {
   return String(x?.cliente || '').trim().toUpperCase().replace(/\s+/g, ' ');
 }
 
+/** Mesmo cliente de TDE quando a Unilog gravou o nome de outra forma. */
+function nfClienteTdeKey(x) {
+  const raw = String(x?.cliente || '').trim().toUpperCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+  if (!raw) return '';
+  if (raw.includes('AMAZON')) return 'AMAZON';
+  if (raw.includes('AVELINO')) return 'AVELINO';
+  if (raw.includes('FARTURA')) return 'FARTURA';
+  if (raw.includes('ITAPOA')) return 'ITAPOA';
+  if (raw.includes('PERIM')) return 'PERIM';
+  if (raw.includes('NUTRI MAIS')) return 'NUTRI MAIS';
+  return raw;
+}
+
+/** Clientes de TDE em que os CT-e carregados ainda não mostram a taxa. */
+const FTE_TDE_CLIENTES = new Set(['PERIM', 'ITAPOA', 'NUTRI MAIS']);
+
+function nfTdeEmbarqueJaCobrada(x) {
+  if (!x) return false;
+  const base = num(x.esperadoBase != null ? x.esperadoBase : x.esperado);
+  const hit = nfTdeCobrada(x.ctes, base, x);
+  if (hit.full) return true;
+  return !!(x.tde && !(hit.gross > 0 && !hit.full));
+}
+
+function nfEmbarqueSemTde(x) {
+  if (!x || nfTdeEmbarqueJaCobrada(x)) return false;
+  if (typeof nfIsDevolucaoLista === 'function' && nfIsDevolucaoLista(x)) return false;
+  const billed = (x.ctes || []).filter(c => num(c.pago) > 0 && !c.cobrancaExcluir && !c.devolucao);
+  if (!billed.length) return false;
+  const base = num(x.esperadoBase != null ? x.esperadoBase : x.esperado);
+  const tol = Math.max(1, Math.abs(base) * 0.015);
+  if (billed.some(c => Math.abs(num(c.pago) - base) <= tol)) return true;
+  if (x.freteMin && billed.length === 1) return true;
+  return billed.length === 1 && Math.abs(num(x.diff)) <= 0.5;
+}
+
 function nfQuando(x) {
   const d = x?.dtNF || x?.dtNFQz;
   const p = typeof parseCteDateValue === 'function' ? parseCteDateValue(d) : null;
@@ -6207,42 +6291,48 @@ function nfQuando(x) {
   return Number.isFinite(t) ? t : 0;
 }
 
-/** Cliente que passa a cobrar TDE: NF anteriores, já conformes sem a TDE, ficam por cobrar. */
+/** Cliente de TDE: NF de embarque anterior à primeira TDE, cobrada sem a taxa, fica por cobrar. */
 function valoresPorCobrarUnilog(list = currentNFs) {
-  const by = {};
+  const byName = {};
+  const byFam = {};
   (list || []).forEach(x => {
     if (isForaCobranca(x)) return;
-    const k = nfClienteKey(x);
-    if (!k) return;
-    (by[k] = by[k] || []).push(x);
+    const name = nfClienteKey(x);
+    const fam = nfClienteTdeKey(x);
+    if (!name || !fam) return;
+    (byName[name] = byName[name] || []).push(x);
+    (byFam[fam] = byFam[fam] || []).push(x);
   });
   const rows = [];
-  Object.values(by).forEach(nfs => {
-    const tde = nfs.filter(x => x.tde);
-    if (tde.length < 2) return;
-    const latest = nfs.slice().sort((a, b) => nfQuando(b) - nfQuando(a))[0];
-    if (!latest?.tde) return;
-    const dated = tde.filter(x => nfQuando(x) > 0);
-    if (!dated.length) return;
-    const first = dated.slice().sort((a, b) => nfQuando(a) - nfQuando(b))[0];
-    const cut = nfQuando(first);
-    const tdeBase = fteTdeDe(first);
+  Object.entries(byName).forEach(([name, nfs]) => {
+    const fam = nfClienteTdeKey(nfs[0]);
+    const famNfs = byFam[fam] || nfs;
+    const famTde = famNfs.filter(x => nfTdeEmbarqueJaCobrada(x));
+    if (famTde.length < 2 && !FTE_TDE_CLIENTES.has(fam)) return;
+    const ownTde = nfs.filter(x => nfTdeEmbarqueJaCobrada(x) && nfQuando(x) > 0);
+    const famDated = famTde.filter(x => nfQuando(x) > 0);
+    const cutSrc = ownTde.length ? ownTde : famDated;
+    const cut = cutSrc.length ? Math.min(...cutSrc.map(nfQuando)) : Infinity;
+    const ref = (cutSrc.slice().sort((a, b) => nfQuando(a) - nfQuando(b))[0]) || nfs[0];
+    const tdeBase = fteTdeDe(ref);
     const gross = tdeBase * CTE_TAX_GROSSUP;
     let nearGross = 0, nearNet = 0;
-    tde.forEach(x => {
+    famTde.forEach(x => {
       const base = fteTdeDe(x);
       const g = base * CTE_TAX_GROSSUP;
       const extra = Math.abs(num(x.aceiteTde) || Math.max(0, num(x.pago) - num(x.esperadoBase != null ? x.esperadoBase : x.esperado)));
       if (Math.abs(extra - g) <= Math.abs(extra - base)) nearGross++;
       else nearNet++;
     });
-    const valor = nearGross >= nearNet ? gross : tdeBase;
+    const valor = famTde.length && nearNet > nearGross ? tdeBase : gross;
     nfs.forEach(x => {
       const when = nfQuando(x);
       if (!(when > 0) || when >= cut) return;
-      if (x.tde) return;
-      const conforme = (x.freteMin && !x.tde) || (x.status === 'ok' && Math.abs(num(x.diff)) <= 0.5);
-      if (!conforme) return;
+      if (nfTdeEmbarqueJaCobrada(x)) return;
+      if (typeof nfIsDevolucaoLista === 'function' && nfIsDevolucaoLista(x)) return;
+      const conforme = (x.freteMin && !x.tde)
+        || ((x.status === 'ok' || x.status === 'ko') && Math.abs(num(x.diff)) <= 0.5);
+      if (!conforme && !nfEmbarqueSemTde(x)) return;
       rows.push({
         nf: x.nf, cliente: x.cliente || '', dt: x.dtNF, pago: num(x.pago),
         esperado: num(x.esperado), valor, x
@@ -7308,7 +7398,7 @@ function renderResumoLists() {
     ${porApurarTable(apurar)}
     <div class="section-title" id="fte-tdeGapTitle">Valores por cobrar Unilog <span class="muted" style="font-weight:400">${tde.length} NF · ${fmtMoney(tde.reduce((s, r) => s + num(r.valor), 0))}</span>
       <button type="button" class="btn bg bs" id="fte-exportTdeGap" style="margin-left:auto">Exportar</button></div>
-    <p class="anomaly-help">Cliente que tem TDE nas NF mais recentes, mas no início houve NF conforme sem a TDE (R$ 165 até outubro/2026, R$ 300 desde novembro). Esse valor não está no débito.</p>
+    <p class="anomaly-help">Cliente de TDE com NF de embarque anterior à primeira TDE e sem a taxa em nenhum CT-e (R$ 165 até outubro/2026, R$ 300 desde novembro). A TDE pode vir no primeiro CT-e ou noutro, uma vez por NF. A metade da TDE na reentrega não substitui a TDE de embarque. Esse valor não está no débito.</p>
     ${resumoListTable('tde', tde)}
     <div class="section-title">${listTitle('dev', 'Devoluções')} <span class="muted" style="font-weight:400">${dev.length} NF</span>
       <button type="button" class="btn bg bs" id="fte-exportDevCulpa" style="margin-left:auto">Exportar</button></div>
@@ -7316,7 +7406,7 @@ function renderResumoLists() {
     ${resumoListTable('dev', dev)}
     <div class="section-title">${listTitle('reent', 'Reentregas')} <span class="muted" style="font-weight:400">${reent.length} NF · ${reent.reduce((s, x) => s + reentregaCtesOf(x).length, 0)} CT-e a 3%</span>
       <button type="button" class="btn bg bs" id="fte-exportReentCulpa" style="margin-left:auto">Exportar</button></div>
-    <p class="anomaly-help">O primeiro CT-e é o frete de 6% e pode levar a TDE uma vez. A reentrega é o outro CT-e, a 3% da NF ou metade do primeiro. A diferença desta lista é essa reentrega, já sem a TDE. A nota grava sozinha. Depois de marcares Delta ou Unilog, a NF sai daqui: Delta vai para adicionais válidos, Unilog para A enviar Unilog.</p>
+    <p class="anomaly-help">A TDE pode vir no primeiro CT-e ou noutro, uma vez por NF. A reentrega é o outro CT-e, a 3% da NF, metade do primeiro, ou metade mais metade da TDE. A diferença desta lista é essa reentrega, já sem a TDE. A nota grava sozinha. Depois de marcares Delta ou Unilog, a NF sai daqui: Delta vai para adicionais válidos, Unilog para A enviar Unilog.</p>
     ${resumoListTable('reent', reent)}`;
   host.querySelectorAll('.resumo-culpa-btn').forEach(btn => {
     btn.addEventListener('click', () => {

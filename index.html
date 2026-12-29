@@ -635,7 +635,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.200 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.203 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2271,7 +2271,9 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.200 — CT-e Unilog já aceites nos ajustes:</strong> 28 CT-e de reentrega e devolução que a Unilog validou como valor a devolver saem de «Unilog por validar» e entram em «Ajustes de cobrança». A lista passa a 110 CT-e (R$ 148.028,24 s/ imp. / R$ 166.792,38 c/ imp.). O crédito do boleto (R$ 4.804,84) e as anomalias SAP (R$ 217,46) mantêm-se. Total do abatimento: <strong>R$ 171.814,68</strong>.
+        <strong>Atualização v1.8.203 — TDE uma vez, em qualquer CT-e:</strong> a TDE pode estar no primeiro CT-e ou noutro, e conta uma vez por NF. Se já está num CT-e, sai da diferença e a NF não entra em por cobrar. A metade da TDE na reentrega sai da diferença e não substitui a TDE de embarque.
+        <br><strong>Atualização v1.8.201 — TDE por cobrar em cliente de TDE:</strong> a lista <strong>Valores por cobrar Unilog</strong> passa a incluir a NF de embarque cobrada sem TDE quando o cliente é de TDE, mesmo que o nome venha escrito de outra forma, a nota esteja em KO com o frete fechado, ou haja reentrega. A TDE pode estar no primeiro CT-e ou noutro, uma vez por NF. A metade da TDE na reentrega sai da diferença e não substitui a TDE de embarque. Perim, Itapoã e Nutri Mais entram como clientes de TDE.
+        <br><strong>Atualização v1.8.200 — CT-e Unilog já aceites nos ajustes:</strong> 28 CT-e de reentrega e devolução que a Unilog validou como valor a devolver saem de «Unilog por validar» e entram em «Ajustes de cobrança». A lista passa a 110 CT-e (R$ 148.028,24 s/ imp. / R$ 166.792,38 c/ imp.). O crédito do boleto (R$ 4.804,84) e as anomalias SAP (R$ 217,46) mantêm-se. Total do abatimento: <strong>R$ 171.814,68</strong>.
         <br><strong>Atualização v1.8.199 — Média no Total geral:</strong> quando o valor unitário da mesma linha não é igual em todos os meses, o <strong>Total geral</strong> mostra a média (valor total ÷ quantidade).
         <br><strong>Atualização v1.8.198 — Serviço da linha em lista:</strong> no Lançamento mensal o serviço escolhe-se numa lista com os nomes que já existem. Um nome novo entra só em <em>Adicionar ao catálogo</em>.
         <br><strong>Atualização v1.8.197 — Etiquetagem numa só linha:</strong> <em>ETIQUETAGEM EAN - POR UNIDADE</em> e <em>ETIQUETAGEM POR UNIDADE</em> passam a ser o mesmo serviço. No <strong>Total geral</strong> aparece só <strong>Etiquetagem por unidade</strong>, com a quantidade e o valor somados.
@@ -11404,7 +11406,7 @@ function applyResizable(){scheduleColResize();}
       load('inventario-acerto.js', 'v=1.2.22');
     });
   }
-  load('fretes.js', 'v=1.8.200', function () {
+  load('fretes.js', 'v=1.8.203', function () {
     loadInventarioAcerto();
     load('armazem.js', 'v=1.0.57', function () {
       load('total-brasil.js', 'v=1.0.4');
