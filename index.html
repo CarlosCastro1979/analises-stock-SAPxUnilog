@@ -635,7 +635,7 @@ select.cad-inp{cursor:pointer;}
 <header>
   <div class="logo">
     <div class="logo-mark">DF</div>
-    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.198 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
+    <div class="logo-name">Performance Logística<span>Delta Foods Brasil · v1.8.199 · <a href="http://localhost:8080/" target="_blank" rel="noopener" class="hdr-local" title="Servidor local">↗ localhost:8080</a></span></div>
   </div>
   <div class="hdr-r">
     <select id="coSel" onchange="switchCompany()" style="font-size:12px;font-weight:700;background:var(--navy2);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:4px 10px;cursor:pointer;outline:none">
@@ -2271,7 +2271,8 @@ select.cad-inp{cursor:pointer;}
       <details class="fte-changelog">
         <summary>Notas de versão</summary>
         <div class="fte-changelog-body">
-        <strong>Atualização v1.8.198 — Serviço da linha em lista:</strong> no Lançamento mensal o serviço escolhe-se numa lista com os nomes que já existem. Um nome novo entra só em <em>Adicionar ao catálogo</em>.
+        <strong>Atualização v1.8.199 — Média no Total geral:</strong> quando o valor unitário da mesma linha não é igual em todos os meses, o <strong>Total geral</strong> mostra a média (valor total ÷ quantidade).
+        <br><strong>Atualização v1.8.198 — Serviço da linha em lista:</strong> no Lançamento mensal o serviço escolhe-se numa lista com os nomes que já existem. Um nome novo entra só em <em>Adicionar ao catálogo</em>.
         <br><strong>Atualização v1.8.197 — Etiquetagem numa só linha:</strong> <em>ETIQUETAGEM EAN - POR UNIDADE</em> e <em>ETIQUETAGEM POR UNIDADE</em> passam a ser o mesmo serviço. No <strong>Total geral</strong> aparece só <strong>Etiquetagem por unidade</strong>, com a quantidade e o valor somados.
         <br><strong>Atualização v1.8.196 — Nome do serviço editável:</strong> no Lançamento mensal o nome da linha passa a ser um campo de texto (com sugestões do catálogo). O texto que escreves, por exemplo <em>Readequação de produtos - Por unidade</em>, é o que aparece no <strong>Resumo por mês</strong> e no <strong>Total geral</strong>. Linhas com o mesmo serviço somam-se numa só.
         <br><strong>Atualização v1.8.195 — Nomes do lançamento no Resumo:</strong> ao mudares o serviço numa linha do Lançamento mensal, o mês grava logo ao mudares de mês ou de aba. O <strong>Resumo por mês</strong> e o <strong>Total geral</strong> passam a usar esses nomes — linhas iguais somam-se. Antes, mudar de mês depressa substituía o rascunho e o autosave gravava o mês seguinte, por isso o total ficava com os nomes antigos.
@@ -11404,7 +11405,7 @@ function applyResizable(){scheduleColResize();}
   }
   load('fretes.js', 'v=1.8.192', function () {
     loadInventarioAcerto();
-    load('armazem.js', 'v=1.0.56', function () {
+    load('armazem.js', 'v=1.0.57', function () {
       load('total-brasil.js', 'v=1.0.4');
       load('insumos.js', 'v=1.0.2', bootApp, bootApp);
     }, function () {

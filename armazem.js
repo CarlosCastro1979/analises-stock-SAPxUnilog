@@ -1,5 +1,5 @@
-// armazem.js v1.0.56 — Lançamento: serviço da linha é lista dos nomes existentes
-const ARMAZEM_JS_VERSION = '1.0.56';
+// armazem.js v1.0.57 — Resumo: média do valor unitário quando os meses não são iguais
+const ARMAZEM_JS_VERSION = '1.0.57';
 
 const ARM_MINIMO_CONTRATUAL = 120000;
 /** Contract rate on expedited NF — default for every company; a company pack may override it (pack.contract.nfRate). */
@@ -394,8 +394,8 @@ function armFmtResumoQty(v, isNf) {
 
 function armFmtResumoUnit(v, isNf, unitVaries) {
   if (isNf) return fmtArmPct(armNfRate() * 100);
-  if (unitVaries || v == null) return '—';
-  return fmtArmUnit(v);
+  if (v == null) return '—';
+  return unitVaries ? fmtArmNum(v, 4) : fmtArmUnit(v);
 }
 
 function armResumoRowHtml(s, opts) {
@@ -441,7 +441,8 @@ function aggregateResumoByNorm(months) {
     const unitVaries = !r.isNf && r.unitValues.size > 1;
     let valorUnit = null;
     if (r.isNf) valorUnit = armNfRate();
-    else if (!unitVaries && r.unitQty) valorUnit = r.unitWeighted / r.unitQty;
+    else if (r.qtde) valorUnit = r.valor / r.qtde;
+    else if (r.unitQty) valorUnit = r.unitWeighted / r.unitQty;
     const visible = Object.entries(r.visibleVotes).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt'))[0];
     const rawName = visible ? visible[0] : armServicoDisplayLabel(r.normName);
     return {
@@ -4179,7 +4180,7 @@ function exportResumoSheetRows(rows, title) {
     ['Tipo de Serviço', 'Qtde Serviço / Valor Faturação', 'Valor Unitário', 'Valor Calculado']
   ];
   (rows || []).forEach(s => {
-    const unit = s.isNf ? armNfRate() : (s.unitVaries ? null : armXlAmt(s.valorUnit));
+    const unit = s.isNf ? armNfRate() : armXlAmt(s.valorUnit);
     aoa.push([
       armServicoVisibleName(s),
       armXlAmt(s.qtde),
